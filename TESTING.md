@@ -377,6 +377,19 @@ key bar has no `P` cap. With `[voice] mixer = ["Capture 60%", "Mic Boost 0%"]`
 shows an "audio mixer: …" toast at start-up. With `press_mute_ms = 100` the
 button click is silent in `P` playback; `highpass_hz = 150` removes hum.
 
+### T16 — Speech-to-text bow suggestions (manual)
+
+**Proves:** spec §13.3.4. Needs INSTALL §2b and `[voice] transcribe = true`.
+After T14, with several crossings called aloud: `R`, `T`, wait for the toast.
+
+Pass: each row shows "heard N" under its bow field, amber where it differs from
+the field; typing a bow while it runs is not disturbed; `A` accepts and moves to
+the next row, stopping at the last; `SELECT sequence, bow_number, bow_suggested,
+bow_source FROM capture` shows `asr` only on accepted rows. Skip calling one
+crossing: the toast warns that suggestions may be shifted. Press `T` again and
+quit: `pgrep whisper-cli` finds nothing. Record accuracy and run time per minute
+of audio in `reports/`.
+
 ---
 
 ## 4. Tests requiring the iPhone
@@ -708,6 +721,7 @@ This table is the **single source of truth** for what each test needs.
 | T12 Cold start      | yes | yes | N5           | no  | yes |
 | T13 Scratchpad replay | no | yes | §13.3       | no  | no  |
 | T14 Audio replay    | no  | yes | §13.3.4      | no  | no  |
+| T16 Speech-to-text  | no  | yes | §13.3.4      | no  | no  |
 | DR Dress rehearsal  | yes | yes | end-to-end   | n/a | **yes** |
 
 v1.1 had a single "Blocker if failed" column and marked T7 "no (degraded)" —

@@ -20,3 +20,8 @@
 24 0a50c63 13 tests (tests/test_audio.py, tests/test_config.py) 609 passed, 4 deselected OK
 25 a70eb75 14 tests (tests/test_audio_page.py, tests/test_calibration_dialog.py) 623 passed, 4 deselected OK
 25 note: adapted to the `QStackedWidget` phase wizard (commit 48f2bef): the AudioPage is the third `_pages` entry, its `cancel()` (-> `stop()`) is what Skip calls, and Accept writes `settings.json` without closing. `AudioPage` resolves `audio.LevelMeter` at construction (default `meter_factory=None` rather than the sheet's bound `=audio.LevelMeter`) so the dialog test's `mock.patch("hallofframe.ui.audio_page.audio.LevelMeter", ...)` takes effect. `test_review_voice_is_live` builds a `ReviewScreen` directly instead of the full `test_review_audio.py` `MainWindow` fixture; the property behaviour asserted is identical.
+14-17 276db1f 53 tests (tests/test_asr.py, tests/test_config.py, tests/test_storage.py) 770 passed, 4 slow passed (Windows) OK
+14-17 note: one commit. Beyond the sheets: the old `asr.json` is deleted before each run; undecodable bytes are kept until tokens are joined; `nice` only on POSIX.
+18-19 fb4c942 18 tests (tests/test_review_asr.py, tests/test_session.py, tests/test_controller_scratch.py) 803 passed, 4 slow passed (Windows) OK
+18-19 note: deviates from the sheets after the pre-R3 refactor. The suggestion is a "heard N" label under the bow field (a column did not fit the 700 px panel); results update rows in place instead of `load_captures()`; the thread lives in `ui/transcription.py`, owned by MainWindow and stopped on quit; the toast warns when numbers and crossings differ.
+20 docs. Manual test is T16 (T15 is reserved by sheet 27). Real whisper-cli not run yet.

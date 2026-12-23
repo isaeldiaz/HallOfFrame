@@ -1119,7 +1119,7 @@ CREATE TABLE capture (
     deleted         INTEGER NOT NULL DEFAULT 0,
     notes           TEXT,
     updated_at      TEXT,               -- last write (§6.7)
-    bow_suggested   TEXT,               -- §13.3.4 ASR suggestion
+    bow_suggested   TEXT,               -- §13.3.4 ASR suggestion (never exported)
     bow_source      TEXT,               -- §13.3: 'live' | 'manual' | 'asr'
     t0_reconstructed INTEGER NOT NULL DEFAULT 0,  -- N4: recorded after a resume
     UNIQUE (race_id, sequence),
@@ -1449,7 +1449,7 @@ cache_dir = "web-cache"      # thumbnail cache, relative to data_root (absolute 
 enabled = false              # §13.3 live bow-number scratchpad; needs an external trigger device
 
 [voice]
-enabled = false              # §13.3.4 booth audio (R2: record + review replay; transcribe* keys are release 3)
+enabled = false              # §13.3.4 booth audio (record + review replay, optional speech-to-text)
 input = "default"            # ALSA PCM for arecord -D. NOT the PipeWire default: "default"
                              # is ALSA card 0, which can miss a USB headset (and a muted
                              # mixer means silence). Use "pulse" for the PipeWire default
@@ -1463,10 +1463,13 @@ highpass_hz = 0.0            # playback one-pole high-pass; 0 disables (150 cuts
 press_mute_ms = 0            # playback: mute ±press_mute_ms/2 around t_press (button click); 0 disables
 play_before_s = 3.0
 play_after_s = 5.0
-transcribe = false
-model = "base"
-transcribe_before_s = 1.0
-transcribe_after_s = 4.0
+transcribe = false           # Transcribe (T) / Accept (A) in review; needs whisper.cpp + a model
+model = "base"               # NB-Whisper ggml name tiny|base|small, or a path to a .bin
+whisper_cli = "whisper-cli"  # name on PATH or absolute path
+utterance_gap_s = 0.4        # a longer silence starts the next bow number
+transcribe_timeout_s = 600
+transcribe_before_s = 1.0    # unused: the whole race is transcribed
+transcribe_after_s = 4.0     # unused, as above
 ```
 
 The stream URL path (`/live`) and ports are **app- and version-dependent**.
@@ -2377,7 +2380,14 @@ shown as a suggestion column (`capture.bow_suggested`) next to the typed values;
 rows where the two disagree are highlighted at display time. ASR never writes
 `bow_number`, is never a precondition for export (§6.8), and the operator
 accepts or ignores each suggestion. The model is a new dependency, weighed
-against §2.2's start-up and reliability constraints.
+against §2.2's start-up and reliability constraints. *(Implemented 2026-12-23,
+not yet tried on a real recording: `asr.py` runs `whisper-cli -l no -t 1 -ojf`
+under `nice -n 19`; numbers spoken before the gun are dropped; the k-th number
+goes to the k-th crossing by `sequence`, into `bow_suggested` only. `T`
+transcribes, `A` accepts as `bow_source='asr'`; both only in review. The toast
+warns when the count of numbers and crossings differ, because one missed or extra
+number shifts every later suggestion. Arming a race or quitting kills a running
+transcription. Off unless `[voice] transcribe = true`.)*
 
 *Not pursued:* a lane keypad (keys 1–6 as per-lane triggers, cross-checked
 against the roster). It infers identity from lanes, which this design

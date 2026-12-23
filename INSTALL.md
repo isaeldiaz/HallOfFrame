@@ -78,6 +78,43 @@ What each one is for, so nothing here is cargo cult:
 | `ffmpeg` | §12 step 1, App. B | `ffplay` for the transport smoke test — the gate that proves the USB path before any Python exists. |
 | `alsa-utils` | §13.3.4 | `arecord`/`aplay` for booth audio replay; optional, only with `[voice] enabled = true`. |
 
+### 2b. Offline speech-to-text (optional, spec §13.3.4)
+
+Only for `[voice] transcribe = true`. Build on the target laptop; static, so the
+binary does not depend on libraries in the build tree:
+
+```bash
+sudo apt install -y git cmake
+git clone https://github.com/ggml-org/whisper.cpp ~/regatta/whisper.cpp
+cd ~/regatta/whisper.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build -j2
+DATA_ROOT="$HOME/regatta-data"      # [paths] data_root
+mkdir -p "$DATA_ROOT/models"
+curl -L -o "$DATA_ROOT/models/ggml-nb-whisper-base.bin" \
+    https://huggingface.co/NbAiLab/nb-whisper-base/resolve/main/ggml-model.bin   # 148 MB
+```
+
+```toml
+[voice]
+enabled = true
+transcribe = true
+model = "base"               # tiny (78 MB) | base | small (488 MB)
+whisper_cli = "/home/<user>/regatta/whisper.cpp/build/bin/whisper-cli"
+```
+
+Verify, speaking a few numbers in Norwegian:
+
+```bash
+arecord -D default -f S16_LE -r 16000 -c 1 -d 10 /tmp/t.wav
+time nice -n 19 ~/regatta/whisper.cpp/build/bin/whisper-cli \
+    -m "$DATA_ROOT/models/ggml-nb-whisper-base.bin" -f /tmp/t.wav -l no -t 1 \
+    -ojf -of /tmp/t -np
+grep -c '"offsets"' /tmp/t.json     # must not be 0
+```
+
+Scale the time to your longest race and keep it under `transcribe_timeout_s`.
+
 Optional, for the CPU governor in §7:
 
 ```bash
@@ -586,6 +623,9 @@ already-installed packages is a no-op, and §9 runs *after* §2 — so the
 subsequent `cp /var/cache/apt/archives/*.deb` copied whatever happened to still
 be in the cache, which §6 had just stopped `apt-daily` from cleaning on any
 schedule. The failure would have surfaced the night before a regatta, offline.
+For speech-to-text (§2b), also stage the built `whisper.cpp` directory and
+`<data_root>/models/`.
+
 Verify the restore in a scratch directory or a container while you still have a
 network; do not trust an untested staging directory.
 

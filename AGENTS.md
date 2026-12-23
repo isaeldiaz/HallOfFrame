@@ -58,9 +58,12 @@ hallofframe/
   framestore.py      Gun-indexed frame files: `frames/{t_ms:08d}.jpg`, one per
                      t_ms per race; `FrameStore.save`/`nearest`. Replaces the old
                      per-crossing `captures/` writer and `archive.py` (removed).
-  render/            `csv.py`, `clipboard.py`, `html.py` split out of `export.py`;
-                     one `page()` HTML skeleton + shared `CSS`. `export.py` is a
-                     deprecation shim that re-exports the old names.
+  asr.py             Speech-to-text bow suggestions (§13.3.4): number words,
+                     whisper.cpp JSON → utterances → `capture.bow_suggested`;
+                     `Transcriber` with an injectable `Runner`. Qt-free.
+  render/            `csv.py`, `clipboard.py`, `html.py`; one `page()` HTML
+                     skeleton + shared `CSS`; `finish_order`/`published_elapsed`
+                     in `__init__` are the shared crossing rules.
   web.py             SEPARATE-PROCESS HTTP results server (own read-only SQLite
                      connection; never touches the app's locked Storage). Live
                      race pages with per-crossing frames + per-race "Copy as
@@ -77,7 +80,10 @@ hallofframe/
                      `KEYBAR_NOTE` key tables.
   ui/                PySide6 widgets: main_window, ready_screen, roster_view,
                      race_screen, review_screen, crossing_list, preview_widget,
-                     images, calibration_dialog, scratchpad_widget. `ui/state.py`
+                     images, calibration_dialog, scratchpad_widget;
+                     review_audio (`ReviewAudio`: waveform, clips, seek),
+                     clip_player (`ClipPlayer`: the aplay process, shared with
+                     audio_page), transcription (the ASR thread). `ui/state.py`
                      holds only the
                      `AppState` enum. `ui/crossing_list.py` is one `CrossingList`
                      (fastest-first); `ui/images.load_view` is the only image
@@ -166,7 +172,7 @@ tests/               pytest suites (controller, export, framebuffer, mjpeg).
   only with `[voice] enabled`; never on the trigger thread. Review's Play
   button and the `P` keybar cap (`Key.feature = "voice"`) are hidden when voice
   is off; `P` also fires from a focused bow/time field. Playback is `aplay -D
-  [voice] output`; `ReviewScreen._poll_player` toasts a non-zero exit with its
+  [voice] output`; `ClipPlayer` toasts a non-zero exit with its
   last stderr line (`audio.player_error`). Capture gain is set once at start-up
   from [voice] mixer (audio.apply_mixer, errors → toast); review playback runs
   audio.process_clip (high-pass → gain → press mute → int16 clip) on the clip
@@ -182,6 +188,20 @@ tests/               pytest suites (controller, export, framebuffer, mjpeg).
   are independent ALSA PCMs for `arecord -D`/`aplay -D` (capture vs. playback, so
   they may name different devices); use `pulse` for the PipeWire default or
   `plughw:CARD=…` to pin a specific device.
+
+- **ASR (§13.3.4)**: only with `[voice] transcribe`; `T`/`A` in REVIEW. The k-th
+  number heard → the k-th live crossing by `sequence`, written only to
+  `bow_suggested` by `set_bow_suggestions` (no `_touch`: not published, not
+  exported). `Transcription` (owned by `MainWindow`) runs one daemon thread;
+  arming, recording and quitting cancel it. Results update rows in place, never by
+  `load_captures()`, which would drop a bow number being typed.
+- **Lost devices**: `TriggerListener.on_lost` → `on_trigger_lost` (permanent banner;
+  Qt timing stays blocked, never a Qt timestamp) or `on_end_device_lost` (F12 goes
+  back to Qt). No re-open: restart and resume.
+- **Shutdown** is `main.shutdown(...)`; new background work registers a quick stop
+  callable in `extra`.
+- **One calibration dialog at a time**; Esc/SPACE/Enter shortcuts are suspended and
+  arming is refused while it is open.
 
 ## Data & config (the single source of truth)
 
@@ -218,7 +238,10 @@ tests/               pytest suites (controller, export, framebuffer, mjpeg).
     per `t_ms` per race; a crossing references frames by time range.
   - `logs/{event_name}-app.jsonl` — structured log; useful for reproducing
     issues.
-  - `calibration.json` — latency result produced by Calibrate.
+  - `calibration.json` — latency and reaction results produced by Calibrate.
+  - `settings.json` — the Audio tab's choices; override `config.toml`. Validated on
+    load: a bad value is dropped with a toast, never fatal.
+  - `models/ggml-nb-whisper-<name>.bin` — speech-to-text model (INSTALL §2b).
   - `{event_name}_races.csv` (`[races] csv_path`, default
     `~/regatta-data/{event_name}_races.csv`) — the
     race roster, one race per row with three columns: `race_no`, `heat_no`,
@@ -267,11 +290,13 @@ and `slow` (>2 s) markers and sets `testpaths = tests`. A single session-scoped
 `qapp` fixture owns the `QApplication` (offscreen) so Qt tests never create or
 destroy their own. `tests/goldens/` holds byte-exact snapshots; regenerate with
 `pytest tests/test_goldens.py --update-goldens`. CI is
-`.github/workflows/ci.yml` (Python 3.12 and 3.14, no `evdev`).
+`.github/workflows/ci.yml` (Linux on Python 3.12 and 3.14 plus a Windows fast run,
+no `evdev`). `main_window_env` in conftest builds a `MainWindow` and owns its
+teardown.
 
 Race lifecycle (keyboard is grabbed during a race, see `grab_device`):
-`Ctrl+S` arm → ENTER starts (`t0`) → SPACE records crossings → **F12 (or End
-Race button) ends the race**, releasing the keyboard → `Ctrl+Q`/Quit exits.
+`Ctrl+S` arm → ENTER starts (`t0`) → SPACE records crossings → **F12 (key or
+on-screen cap) ends the race**, releasing the keyboard → `Ctrl+Q`/Quit exits.
 If the **same** keycode is listed in both `crossing_keycodes` and
 `start_keycodes`, the trigger is single-key: the first press while armed IS
 `t0`, every press after records a crossing (§5.3). The routed handler is
@@ -289,7 +314,8 @@ If the **same** keycode is listed in both `crossing_keycodes` and
 - **Live results freshness (phase 6).** The web index and each race page show a
   "Results updated HH:MM:SS" line derived from `storage.last_updated()`
   (`meta.db_updated_at` / per-race `updated_at`). HTML carries an `ETag` and
-  answers `304` on a matching `If-None-Match`; `/img/` is immutable-cached.
+  answers `304` on a matching `If-None-Match`; the tag includes the app build and
+  `copy_heading`. `/img/` is immutable-cached.
 - **ROI zoom + finish line (2026-10-09).** In READY / STREAM_DOWN, `Z` starts
   draw-zoom mode (next left-drag draws a rectangle locked to the pixmap aspect
   and calls `images.set_view_roi`), `Shift+Z` resets to the full frame, `Esc`
