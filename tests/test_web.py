@@ -277,6 +277,30 @@ class TestConditionalRequests(unittest.TestCase):
         _, _, body = self._get("/")
         self.assertIn(b"Photos are on each race page.", body)
 
+    def _xls_disposition(self, name):
+        rid = self.storage.create_race(name, 7000.0, 7000.0, "direct", 0.0,
+                                       0.0, "water", 30, race_no="9",
+                                       heat_no="1")
+        self.storage.mark_race_reviewed(rid)
+        status, headers, _ = self._get(f"/excel/{rid}.xls")
+        self.assertEqual(status, 200)
+        return headers
+
+    def test_xls_download_with_non_latin1_name(self):
+        headers = self._xls_disposition("Łódź Ω")
+        self.assertEqual(
+            headers["Content-Disposition"],
+            "attachment; filename=\"9-1-__d_ _.xls\"; "
+            "filename*=UTF-8''9-1-%C5%81%C3%B3d%C5%BA%20%CE%A9.xls")
+
+    def test_xls_name_cannot_break_the_header(self):
+        headers = self._xls_disposition('a"b\r\nX-Evil: 1')
+        self.assertNotIn("X-Evil", headers)
+        self.assertEqual(
+            headers["Content-Disposition"],
+            "attachment; filename=\"9-1-a_b__X-Evil_ 1.xls\"; "
+            "filename*=UTF-8''9-1-a_b__X-Evil_%201.xls")
+
 
 class TestImageResolution(unittest.TestCase):
     def setUp(self):

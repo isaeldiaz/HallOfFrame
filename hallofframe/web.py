@@ -45,7 +45,7 @@ import weakref
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from PIL import Image
 
@@ -86,6 +86,14 @@ def _excel_filename(storage: Storage, race_id: int) -> str:
     base = "-".join(p for p in parts if p) or f"race-{race_id}"
     safe = "".join(c if c.isalnum() or c in " _-" else "_" for c in base).strip()
     return f"{safe or f'race-{race_id}'}.xls"
+
+
+def _content_disposition(filename: str) -> str:
+    """Attachment header for an already sanitized *filename*: headers are
+    Latin-1, so an ASCII fallback plus the real name per RFC 5987."""
+    fallback = "".join(c if c.isascii() else "_" for c in filename)
+    return (f'attachment; filename="{fallback}"; '
+            f"filename*=UTF-8''{quote(filename, safe='')}")
 
 
 def resolve_image_file(data_root: Path, rel: str) -> Path | None:
@@ -476,7 +484,8 @@ class WebHandler(BaseHTTPRequestHandler):
         if download:
             self._send(200, markup.encode("utf-8"), ctype,
                        dict(headers, **{"Content-Disposition":
-                            f"attachment; filename=\"{_excel_filename(storage, race_id)}\""}))
+                            _content_disposition(
+                                _excel_filename(storage, race_id))}))
         else:
             payload = json.dumps({"tsv": tsv, "html": markup}).encode("utf-8")
             self._send(200, payload, ctype, headers)
