@@ -409,7 +409,7 @@ class CrossingList(QWidget):
 
     def _make_row(self, data: dict) -> None:
         if self._editable:
-            row = _Row(data, EDIT_THUMB_W, EDIT_THUMB_H, True)
+            row = _Row(data, EDIT_THUMB_W, EDIT_THUMB_H, True, parent=self._host)
             row.bow_edited.connect(self.bow_edited)
             row.time_edited.connect(self.time_edited)
             row.bow_edit.advance.connect(self.advance_requested)
@@ -424,7 +424,8 @@ class CrossingList(QWidget):
             row.time_edit.play.connect(self.play_requested)
             self._edits[data["sequence"]] = row.bow_edit
         else:
-            row = _Row(data, THUMB_W, THUMB_H, False, show_bow=self._show_bow)
+            row = _Row(data, THUMB_W, THUMB_H, False, show_bow=self._show_bow,
+                       parent=self._host)
         self._rows[data["sequence"]] = row
 
     def update_thumb(self, sequence: int, path: str | None) -> None:
