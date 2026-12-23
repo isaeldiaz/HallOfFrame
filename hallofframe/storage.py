@@ -7,7 +7,6 @@ writer thread, never on the trigger path (§6.5). Deletion is soft
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -601,8 +600,8 @@ class Storage:
         """Duplicate a crossing as a NEW row (plan step 7.1, spec §13.2).
 
         Copies ``t_press``, ``t_press_wall``, ``elapsed_s``, ``delta_used``,
-        ``target_ms``, ``primary_frame_id``, ``primary_image`` and ``image_flag``
-        so the clone shares the parent's frames through ``target_ms``;
+        ``target_ms``, ``primary_frame_id``, ``primary_image``, ``image_flag``
+        and ``t0_reconstructed`` so the clone shares the parent's frames through ``target_ms``;
         ``bow_number`` and ``notes`` are left empty and ``debounce_suspect`` is
         reset. The new ``sequence`` is ``MAX(sequence)+1`` for the race including
         soft-deleted rows, so numbers are never reused (§6.7). Returns the new
@@ -621,12 +620,12 @@ class Storage:
                 "INSERT INTO capture (race_id, sequence, t_press, t_press_wall, "
                 "elapsed_s, elapsed_source, delta_used, target_ms, "
                 "primary_frame_id, primary_image, image_flag, bow_number, notes, "
-                "debounce_suspect, deleted, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "debounce_suspect, deleted, updated_at, t0_reconstructed) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (race_id, seq, src["t_press"], src["t_press_wall"], src["elapsed_s"],
                  src["elapsed_source"], src["delta_used"], src["target_ms"],
                  src["primary_frame_id"], src["primary_image"], src["image_flag"],
-                 None, None, 0, 0, now))
+                 None, None, 0, 0, now, src["t0_reconstructed"]))
             self._touch(race_id)
             self._conn.commit()
             return cur.lastrowid

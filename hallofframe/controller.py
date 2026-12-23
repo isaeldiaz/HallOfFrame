@@ -214,33 +214,35 @@ class CaptureController:
         # pre-arming frame that predates the crossing.
         alive, _fps, _age = self.buffer.health()
         if self.image_mode == "off" or not alive:
-            self.image_off = True
-            self.delta = 0.0
+            image_off = True
+            delta = 0.0
         else:
-            self.image_off = False
+            image_off = False
             try:
-                self.delta = self._compute_delta()
+                delta = self._compute_delta()
             except CalibrationError as exc:
                 raise CalibrationError(f"race NOT started: {exc}") from exc
-        # Commit t0 only once the race is certain to start: a CalibrationError
-        # above must not leave a t0 for a race that never began.
-        self.t0 = t0
-        self.t0_wall = t0_wall
-        self.running = True
-        self.t0_reconstructed = False
-        self.ended_at_mono = None
-        self.ended_capture_count = 0
-
         race_id = self.storage.create_race(
-            name=name, t0_monotonic=self.t0, t0_wall=self.t0_wall,
+            name=name, t0_monotonic=t0, t0_wall=t0_wall,
             start_mode=self.start_mode,
             radio_delay_ms=self.radio_delay_ms if self.start_mode == "radio" else 0.0,
-            delta_used=self.delta, viewing_mode=timing_viewing(self.config),
-            fps_nominal=self.preview_fps, image_off=self.image_off,
+            delta_used=delta, viewing_mode=timing_viewing(self.config),
+            fps_nominal=self.preview_fps, image_off=image_off,
             race_no=race_no, heat_no=heat_no,
             window_before_ms=round(self.window_before_s * 1000),
             window_after_ms=round(self.window_after_s * 1000))
+        # Commit state only once the race row exists: a CalibrationError or a
+        # failed INSERT above must not leave ``running`` set with the previous
+        # race_id, or new crossings would land in the previous race.
+        self.t0 = t0
+        self.t0_wall = t0_wall
+        self.delta = delta
+        self.image_off = image_off
+        self.t0_reconstructed = False
+        self.ended_at_mono = None
+        self.ended_capture_count = 0
         self.race_id = race_id
+        self.running = True
 
         # Race directory is keyed by the unique, never-reused race_id so two
         # races with the same display name (or two started in the same minute)
@@ -507,8 +509,11 @@ class CaptureController:
             def _fire() -> None:
                 with self._timers_lock:
                     self._timers.discard(timer)
-                self._select_images(capture_id, sequence, target, race_dir,
-                                    store, t0)
+                try:
+                    self._select_images(capture_id, sequence, target, race_dir,
+                                        store, t0)
+                except Exception as exc:
+                    self._photo_failed(capture_id, sequence, exc)
 
             if self._scheduler is not None:
                 timer = self._scheduler(delay, _fire)
@@ -527,6 +532,17 @@ class CaptureController:
                              elapsed=elapsed, target=target,
                              image_flag=image_flag,
                              debounce_suspect=int(payload["debounce_suspect"]))
+
+    def _photo_failed(self, capture_id: int, sequence: int, exc: Exception) -> None:
+        """Report a failed deferred photo save (timer thread). The time is
+        already committed; flag the crossing unless a primary was attached."""
+        self._warn(f"photo for crossing {sequence} not saved: {exc}")
+        try:
+            row = self.storage.capture(capture_id)
+            if row is not None and row["primary_frame_id"] is None:
+                self.storage.update_capture(capture_id, image_flag="missing")
+        except Exception:
+            pass  # storage is what failed; the warning above is all we can do
 
     def _select_images(self, capture_id: int, sequence: int, target: float,
                        race_dir, store=None, t0=None) -> None:
@@ -617,7 +633,21 @@ class CaptureController:
             return True
         # The window is centered on the edited time, not the (now immutable) press.
         target = race["t0_monotonic"] + row["elapsed_s"] - row["delta_used"]
-        target_ms = round((target - race["t0_monotonic"]) * 1000)
+        self._repick_primary(row, round((target - race["t0_monotonic"]) * 1000))
+        self._emit("time_changed", capture_id=capture_id,
+                   sequence=row["sequence"], elapsed_s=row["elapsed_s"],
+                   source="manual")
+        if (self.running and race_id == self.race_id
+                and self.buffer.window(target, self.window_before_s,
+                                       self.window_after_s)):
+            self._select_images(capture_id, row["sequence"], target, self.race_dir)
+        return True
+
+    def _repick_primary(self, cap, target_ms: int) -> None:
+        """Move a capture row's selection target to *target_ms* and attach the
+        stored frame nearest it (``missing`` when there is none). Never moves
+        the published time."""
+        capture_id = cap["id"]
         self.storage.update_capture(capture_id, target_ms=target_ms)
         frames = self.storage.frames_for_capture(capture_id)
         primary = nearest(frames, target_ms) if frames else None
@@ -629,16 +659,8 @@ class CaptureController:
             self.storage.set_primary(capture_id, primary["id"], bind_time=False)
             # A photo is attached again, so a stale 'missing' must not survive.
             # ('approximate' is a live-buffer judgement and is left as it was.)
-            if row["image_flag"] == "missing":
+            if cap["image_flag"] == "missing":
                 self.storage.update_capture(capture_id, image_flag=None)
-        self._emit("time_changed", capture_id=capture_id,
-                   sequence=row["sequence"], elapsed_s=row["elapsed_s"],
-                   source="manual")
-        if (self.running and race_id == self.race_id
-                and self.buffer.window(target, self.window_before_s,
-                                       self.window_after_s)):
-            self._select_images(capture_id, row["sequence"], target, self.race_dir)
-        return True
 
     def reset_time_to_press(self, capture_id: int) -> float | None:
         """Revert a crossing to its raw press time ("time from press").
@@ -655,18 +677,7 @@ class CaptureController:
             return None
         elapsed = self._press_elapsed(cap, race)
         target = race["t0_monotonic"] + elapsed - cap["delta_used"]
-        target_ms = round((target - race["t0_monotonic"]) * 1000)
-        self.storage.update_capture(capture_id, target_ms=target_ms)
-        frames = self.storage.frames_for_capture(capture_id)
-        primary = nearest(frames, target_ms) if frames else None
-        if primary is None:
-            self.storage.update_capture(
-                capture_id, image_flag="missing",
-                primary_frame_id=None, primary_image=None)
-        else:
-            self.storage.set_primary(capture_id, primary["id"], bind_time=False)
-            if cap["image_flag"] == "missing":
-                self.storage.update_capture(capture_id, image_flag=None)
+        self._repick_primary(cap, round((target - race["t0_monotonic"]) * 1000))
         self.storage.set_elapsed(capture_id, elapsed, "press")
         self._emit("time_changed", capture_id=capture_id,
                    sequence=cap["sequence"], elapsed_s=elapsed, source="press")

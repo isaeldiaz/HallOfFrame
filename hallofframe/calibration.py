@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .framebuffer import FrameBuffer
+from .config import write_atomic
 from .mjpeg import Frame
 
 N_SAMPLES = 20
@@ -148,31 +148,6 @@ def readable_value(value: str, max_half_width_ms: float = 100.0) -> float | None
     return midpoint
 
 
-def capture_calibration_frames(buffer: FrameBuffer, count: int = N_SAMPLES
-                               ) -> list[Frame]:
-    """Capture *count* frames from the buffer, recording each frame's t_recv.
-    Returns frames in arrival order (newest last)."""
-    t0 = time.monotonic()
-    frames = []
-    seen = set()
-    # Snapshot new frames for a brief window so we get *count* distinct ones.
-    deadline = t0 + 5.0
-    while time.monotonic() < deadline and len(frames) < count:
-        span = buffer.span()
-        if span is None:
-            time.sleep(0.05)
-            continue
-        snapshot = buffer.recent(buffer.maxlen)
-        for f in snapshot:
-            if id(f) not in seen:
-                seen.add(id(f))
-                frames.append(f)
-                if len(frames) >= count:
-                    break
-        time.sleep(0.02)
-    return frames
-
-
 def compute_latency(frames: list[Frame], counter_values_ms: list[float]) -> dict:
     """For each frame, L = t_recv - T_shown. Return stats + samples.
 
@@ -229,7 +204,7 @@ def write_calibration(data_root: Path, latency_median_ms: float, latency_iqr_ms:
     # latency and reaction are measured separately; each write preserves the other
     if isinstance(existing, dict) and "reaction" in existing:
         cal["reaction"] = existing["reaction"]
-    path.write_text(json.dumps(cal, indent=2) + "\n")
+    write_atomic(path, json.dumps(cal, indent=2) + "\n")
     return path
 
 
@@ -349,7 +324,7 @@ def update_reaction(data_root, kind: str, stats: dict, samples_ms: list[float],
         "measured_at": measured_at or time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                     time.gmtime()),
     }
-    path.write_text(json.dumps(data, indent=2) + "\n")
+    write_atomic(path, json.dumps(data, indent=2) + "\n")
     return path
 
 

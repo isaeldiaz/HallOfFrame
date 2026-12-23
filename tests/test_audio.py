@@ -235,13 +235,13 @@ def test_writer_puts_silence_before_the_next_block(tmp_path):
     # silence must land before the block that follows it (the time axis).
     sink = RecordingSink(tmp_path / "a.wav")
     rec = AudioRecorder(lambda: None, sink_factory=lambda path: sink)
-    rec._queue = queue.Queue()
-    writer = threading.Thread(target=rec._writer_run, args=(tmp_path / "a.wav",),
+    q = queue.Queue()
+    writer = threading.Thread(target=rec._writer_run, args=(tmp_path / "a.wav", q),
                               daemon=True)
     writer.start()
-    rec._queue.put((0, b"A" * BLOCK_BYTES))
-    rec._queue.put((2, b"B" * BLOCK_BYTES))
-    rec._queue.put((0, b""))
+    q.put((0, b"A" * BLOCK_BYTES))
+    q.put((2, b"B" * BLOCK_BYTES))
+    q.put((0, b""))
     writer.join(1.0)
     assert bytes(sink.data) == (b"A" * BLOCK_BYTES
                                 + b"\0" * (2 * BLOCK_BYTES)
@@ -264,6 +264,91 @@ def test_source_open_failure_degrades(tmp_path):
     started = time.monotonic()
     rec.stop()
     assert time.monotonic() - started < 1.0
+
+
+class EndingSource:
+    """Yields its blocks, then EOF at once (a recorder process that died)."""
+
+    def __init__(self, blocks=(), detail=""):
+        self._blocks = list(blocks)
+        self._detail = detail
+        self.closed = False
+
+    def open(self):
+        pass
+
+    def read(self):
+        return self._blocks.pop(0) if self._blocks else b""
+
+    def last_error(self):
+        return self._detail
+
+    def close(self):
+        self.closed = True
+
+
+def _record(tmp_path, source):
+    """Run one recording to its end; returns (recorder, errors, ready, path)."""
+    errors, ready = [], []
+    rec = AudioRecorder(lambda: source, clock=FakeClock(0.0))
+    rec.on_error = errors.append
+    rec.on_ready = lambda *args: ready.append(args)
+    p = tmp_path / "audio.wav"
+    rec.start(1, p)
+    rec._capture.join(5.0)
+    assert not rec._capture.is_alive()
+    return rec, errors, ready, p
+
+
+def test_eof_on_the_first_read_is_a_failure(tmp_path):
+    source = EndingSource(detail="arecord: main:831: audio open error: busy")
+    rec, errors, ready, p = _record(tmp_path, source)
+    assert errors == ["audio: arecord: main:831: audio open error: busy"
+                      " — race continues without audio"]
+    assert ready == []
+    assert not p.exists()
+    assert rec.recording is False
+    assert source.closed
+    rec.stop()
+
+
+def test_unexpected_eof_reports_an_incomplete_recording(tmp_path):
+    source = EndingSource([b"\x01\x00" * 1600] * 3)
+    rec, errors, ready, p = _record(tmp_path, source)
+    rec.stop()
+    assert len(ready) == 1
+    assert len(errors) == 1
+    assert "recording incomplete" in errors[0]
+    assert abs(wav_duration_s(p) - 0.3) < 1e-6  # what was captured is kept
+
+
+def test_stop_is_not_reported_as_an_unexpected_eof(tmp_path):
+    source = FakeSource([b"\x01\x00" * 1600])
+    errors = []
+    rec = AudioRecorder(lambda: source, clock=FakeClock(0.0))
+    rec.on_error = errors.append
+    rec.start(1, tmp_path / "audio.wav")
+    assert _wait_for(lambda: source.reads == 1)
+    rec.stop()
+    assert not rec._capture.is_alive()
+    assert errors == []
+
+
+def test_arecord_source_keeps_the_last_stderr_line():
+    # Far more than a pipe buffer of stderr first: an undrained pipe would
+    # block the child before it ever wrote a block.
+    code = ("import sys\n"
+            "sys.stderr.write('noise\\n' * 100000)\n"
+            "sys.stderr.write('arecord: device busy\\n\\n'); sys.stderr.flush()\n"
+            f"sys.stdout.buffer.write(b'x' * {BLOCK_BYTES})\n")
+    src = ArecordSource(argv=[sys.executable, "-c", code])
+    src.open()
+    try:
+        assert src.read() == b"x" * BLOCK_BYTES
+        assert src.read() == b""
+        assert src.last_error() == "arecord: device busy"
+    finally:
+        src.close()
 
 
 class PacedSource:

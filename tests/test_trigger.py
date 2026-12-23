@@ -6,7 +6,10 @@ semantics are exercised directly: the timestamp passed in is used verbatim.
 """
 from __future__ import annotations
 
+import sys
+import threading
 import time
+import types
 
 import pytest
 
@@ -28,6 +31,119 @@ def make_listener(debounce_ms: float = 20.0,
                 _l.calls.append((ts, c, suspect))
         )
     return listener
+
+
+class _LoopDevice:
+    """An opened evdev device: yields *events*, then fails like an unplug."""
+
+    fd = 0
+
+    def __init__(self, events=(), error=None):
+        self._events = list(events)
+        self._error = error
+
+    def read_loop(self):
+        yield from self._events
+        if self._error is not None:
+            raise self._error
+
+    def grab(self):
+        pass
+
+    def ungrab(self):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def open_listener(monkeypatch):
+    """Factory: a real TriggerListener on a stub evdev device (no hardware)."""
+    def _open(device, handlers=None, **kw):
+        monkeypatch.setitem(sys.modules, "evdev", types.SimpleNamespace(
+            InputDevice=lambda path: device,
+            UInputError=type("UInputError", (Exception,), {}),
+            ecodes=types.SimpleNamespace(EV_KEY=1)))
+        monkeypatch.setattr(TriggerListener, "_verify_clock_domain",
+                            lambda self: None)
+        return TriggerListener("/dev/input/event7", handlers or {},
+                               clock_monotonic=False, **kw)
+    return _open
+
+
+def test_does_not_shadow_thread_stop(open_listener):
+    # threading.Thread owns ``_stop`` up to Python 3.12; an Event there breaks
+    # join()/is_alive() once the thread has finished.
+    listener = open_listener(_LoopDevice())
+    assert not isinstance(getattr(listener, "_stop", None), threading.Event)
+    listener.start()
+    listener.join(5.0)
+    assert not listener.is_alive()
+    listener.stop()
+
+
+def _unplugged():
+    return OSError(19, "No such device")
+
+
+def test_device_loss_is_reported(open_listener):
+    lost = []
+    event = types.SimpleNamespace(type=1, code=57, value=1,
+                                  timestamp=lambda: 1000.0)
+    calls = []
+    listener = open_listener(_LoopDevice([event], _unplugged()),
+                             {57: lambda *a: calls.append(a)},
+                             on_lost=lost.append)
+    listener.run()
+    assert calls == [(1000.0, 57, False)]
+    assert len(lost) == 1
+    assert "/dev/input/event7" in lost[0] and "No such device" in lost[0]
+
+
+def test_device_error_while_stopping_is_not_a_loss(open_listener):
+    lost = []
+    device = _LoopDevice(error=_unplugged())
+    listener = open_listener(device, on_lost=lost.append)
+    real_loop = device.read_loop
+
+    def read_loop():
+        listener.stop()  # stop() arrives while the loop is blocked reading
+        yield from real_loop()
+
+    device.read_loop = read_loop
+    listener.run()
+    assert lost == []
+
+
+def test_on_lost_failure_does_not_escape(open_listener):
+    def _boom(message):
+        raise RuntimeError("window is gone")
+
+    open_listener(_LoopDevice(error=_unplugged()), on_lost=_boom).run()
+    open_listener(_LoopDevice(error=_unplugged())).run()  # no callback at all
+
+
+def test_build_trigger_names_the_lost_device(open_listener, config, monkeypatch):
+    pytest.importorskip("PySide6")
+    from hallofframe.main import build_trigger
+
+    open_listener(_LoopDevice(error=_unplugged()))  # installs the evdev stub
+    monkeypatch.setattr(TriggerListener, "_apply_clock_domain", lambda self: None)
+    cfg = config(trigger={"device_path": "/dev/button",
+                          "end_device_path": "/dev/keyboard"})
+    lost = []
+    noop = lambda *a: None
+    primary, fallback, extras = build_trigger(cfg, noop, noop, noop,
+                                              on_lost=lost.append)
+    for listener in [primary] + extras:
+        listener.join(5.0)
+    assert fallback is False
+    assert len(lost) == 2
+    button = next(m for m in lost if "/dev/button" in m)
+    keyboard = next(m for m in lost if "/dev/keyboard" in m)
+    assert "timing" in button.lower()
+    assert "end-race" in keyboard.lower()
 
 
 def test_key_up_is_ignored():
@@ -109,9 +225,6 @@ def test_timestamp_is_used_verbatim():
     assert listener.calls == [(12345.678, 57, False)]
     assert listener._last_trigger_mono == 12345.678
 
-
-import sys
-import types
 
 from hallofframe.trigger import device_identity, is_internal_keyboard
 
