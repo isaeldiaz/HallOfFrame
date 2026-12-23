@@ -279,6 +279,8 @@ class ReadyScreen(QWidget):
             f" color:{styles.AMBER_TEXT}; border:1px solid #3a2c10;"
             f" background:#1e1608; border-radius:4px; padding:5px 11px;")
         self.roster_dup.hide()
+        self._dup_callback = None
+        self.roster_dup.clicked.connect(self._on_dup_clicked)
         chiprow.addWidget(self.roster_dup)
         chiprow.addStretch(1)
         self._race_hint = QLabel("")
@@ -629,10 +631,13 @@ class ReadyScreen(QWidget):
                 f"{duplicates} possible duplicate"
                 f"{'s' if duplicates != 1 else ''}")
             self.roster_dup.show()
-            if dup_callback is not None:
-                self.roster_dup.clicked.connect(dup_callback)
+            self._dup_callback = dup_callback
         else:
             self.roster_dup.hide()
+
+    def _on_dup_clicked(self) -> None:
+        if self._dup_callback is not None:
+            self._dup_callback()
 
     def set_finish_line(self, x: float) -> None:
         self.preview.set_finish_line(x)
