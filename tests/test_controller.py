@@ -439,6 +439,16 @@ class TestController(Base):
         self.assertEqual(reset["t_press"], cap["t_press"])
         self.assertEqual(reset["primary_frame_id"], a["id"])
 
+    def test_clone_keeps_the_reconstructed_t0_mark(self):
+        race_id = self.storage.create_race(
+            name="R", t0_monotonic=1000.0, t0_wall=2000.0, start_mode="direct",
+            radio_delay_ms=0.0, delta_used=0.0, viewing_mode="screen")
+        marked = self.storage.insert_capture(race_id, 1, 1005.0, 2005.0, 5.0, 0.0,
+                                             t0_reconstructed=1)
+        plain = self.storage.insert_capture(race_id, 2, 1006.0, 2006.0, 6.0, 0.0)
+        self.assertTrue(self.controller.clone(marked).t0_reconstructed)
+        self.assertFalse(self.controller.clone(plain).t0_reconstructed)
+
     def test_scrubbing_a_clone_moves_only_the_clone(self):
         self.controller.window_before_s = 0.5
         self.controller.window_after_s = 0.5
