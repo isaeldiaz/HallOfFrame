@@ -83,6 +83,69 @@ def test_does_not_shadow_thread_stop(open_listener):
     listener.stop()
 
 
+def _unplugged():
+    return OSError(19, "No such device")
+
+
+def test_device_loss_is_reported(open_listener):
+    lost = []
+    event = types.SimpleNamespace(type=1, code=57, value=1,
+                                  timestamp=lambda: 1000.0)
+    calls = []
+    listener = open_listener(_LoopDevice([event], _unplugged()),
+                             {57: lambda *a: calls.append(a)},
+                             on_lost=lost.append)
+    listener.run()
+    assert calls == [(1000.0, 57, False)]
+    assert len(lost) == 1
+    assert "/dev/input/event7" in lost[0] and "No such device" in lost[0]
+
+
+def test_device_error_while_stopping_is_not_a_loss(open_listener):
+    lost = []
+    device = _LoopDevice(error=_unplugged())
+    listener = open_listener(device, on_lost=lost.append)
+    real_loop = device.read_loop
+
+    def read_loop():
+        listener.stop()  # stop() arrives while the loop is blocked reading
+        yield from real_loop()
+
+    device.read_loop = read_loop
+    listener.run()
+    assert lost == []
+
+
+def test_on_lost_failure_does_not_escape(open_listener):
+    def _boom(message):
+        raise RuntimeError("window is gone")
+
+    open_listener(_LoopDevice(error=_unplugged()), on_lost=_boom).run()
+    open_listener(_LoopDevice(error=_unplugged())).run()  # no callback at all
+
+
+def test_build_trigger_names_the_lost_device(open_listener, config, monkeypatch):
+    pytest.importorskip("PySide6")
+    from hallofframe.main import build_trigger
+
+    open_listener(_LoopDevice(error=_unplugged()))  # installs the evdev stub
+    monkeypatch.setattr(TriggerListener, "_apply_clock_domain", lambda self: None)
+    cfg = config(trigger={"device_path": "/dev/button",
+                          "end_device_path": "/dev/keyboard"})
+    lost = []
+    noop = lambda *a: None
+    primary, fallback, extras = build_trigger(cfg, noop, noop, noop,
+                                              on_lost=lost.append)
+    for listener in [primary] + extras:
+        listener.join(5.0)
+    assert fallback is False
+    assert len(lost) == 2
+    button = next(m for m in lost if "/dev/button" in m)
+    keyboard = next(m for m in lost if "/dev/keyboard" in m)
+    assert "timing" in button.lower()
+    assert "end-race" in keyboard.lower()
+
+
 def test_key_up_is_ignored():
     listener = make_listener()
     listener._dispatch(57, 0, 1000.0)

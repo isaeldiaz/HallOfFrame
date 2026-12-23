@@ -61,7 +61,8 @@ class TriggerListener(threading.Thread):
                  handlers: dict[int, Callable[[float, int, bool], None]],
                  debounce_ms: float = 20.0,
                  clock_monotonic: bool = True,
-                 grab: bool = False):
+                 grab: bool = False,
+                 on_lost: Callable[[str], None] | None = None):
         super().__init__(daemon=True, name="trigger-listener")
         self.device_path = device_path
         self.handlers = dict(handlers)
@@ -69,6 +70,8 @@ class TriggerListener(threading.Thread):
         self.debounce_s = debounce_ms / 1000.0
         self.clock_monotonic = clock_monotonic
         self.grab_requested = grab
+        # Called on this thread when the device disappears while listening.
+        self.on_lost = on_lost
         self._is_grabbed = False
         self._stop_event = threading.Event()
         self._device = None
@@ -202,6 +205,7 @@ class TriggerListener(threading.Thread):
         if self._device is None:
             return
 
+        lost = None
         if not self._stop_event.is_set():
             try:
                 for event in self._device.read_loop():
@@ -210,8 +214,8 @@ class TriggerListener(threading.Thread):
                     if event.type != evdev.ecodes.EV_KEY:
                         continue
                     self._dispatch(event.code, event.value, event.timestamp())
-            except (evdev.UInputError, OSError):
-                pass
+            except (evdev.UInputError, OSError) as exc:
+                lost = f"{self.device_path}: {exc}"
             finally:
                 if self._is_grabbed and self._device is not None:
                     try:
@@ -219,3 +223,10 @@ class TriggerListener(threading.Thread):
                         self._is_grabbed = False
                     except Exception:
                         pass
+        # An error after stop() is the shutdown itself, not a lost device.
+        if (lost is not None and self.on_lost is not None
+                and not self._stop_event.is_set()):
+            try:
+                self.on_lost(lost)
+            except Exception:
+                pass

@@ -31,6 +31,7 @@ class _TriggerBridge(QObject):
     capture_deleted = Signal(int)   # (sequence)
     scratch_changed = Signal(object)  # (payload dict)
     warning = Signal(str)           # toast message from a worker thread
+    trigger_lost = Signal(str)      # an evdev device disappeared
 
 
 class _NullTransport:
@@ -169,7 +170,8 @@ def _end_handlers(on_end, end_keycodes):
     return h
 
 
-def build_trigger(config, on_crossing, on_start, on_end=None, logger=None):
+def build_trigger(config, on_crossing, on_start, on_end=None, logger=None,
+                  on_lost=None):
     """Construct trigger listener(s) from config; fall back to Qt if unavailable.
 
     Returns ``(primary, fallback, extras)`` where:
@@ -179,12 +181,20 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None):
       * ``extras`` is a list of additional TriggerListeners (never grabbed); one
         is built on ``end_device_path`` to handle ONLY the end keycodes, leaving
         the keyboard ungrabbed so Qt still receives typing (e.g. boat numbers).
+
+    ``on_lost(message)`` is called from a listener thread when its device
+    disappears; the message says which device and what no longer works.
     """
     from .trigger import TriggerError, TriggerListener
     trig = config.section("trigger")
     device = trig["device_path"]
     end_device = trig.get("end_device_path") or ""
     debounce_ms = float(config.section("timing")["debounce_ms"])
+
+    def _lost(what):
+        if on_lost is None:
+            return None
+        return lambda detail: on_lost(f"{what} ({detail})")
 
     handlers = {int(c): on_crossing for c in trig["crossing_keycodes"]}
     # A keycode listed in BOTH crossing and start sets drives the single-key
@@ -203,7 +213,9 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None):
             try:
                 extras.append(TriggerListener(
                     end_device, _end_handlers(on_end, trig["end_keycodes"]),
-                    debounce_ms=debounce_ms, grab=False))
+                    debounce_ms=debounce_ms, grab=False,
+                    on_lost=_lost("End-race key device lost — its end key "
+                                  "no longer ends the race")))
             except TriggerError as exc:
                 if logger:
                     logger.warning("trigger", "end_evdev_fallback",
@@ -223,7 +235,9 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None):
             # are then unreachable and the operator cannot quit.
             primary = TriggerListener(
                 device, handlers,
-                debounce_ms=debounce_ms, grab=False)
+                debounce_ms=debounce_ms, grab=False,
+                on_lost=_lost("Timing device lost — button presses are NOT "
+                              "being recorded"))
         except TriggerError as exc:
             if logger:
                 logger.warning("trigger", "evdev_fallback", reason=str(exc))
@@ -280,6 +294,7 @@ def main(argv=None) -> int:
     bridge.capture_deleted.connect(win.on_capture_deleted)
     bridge.scratch_changed.connect(win.on_scratch_changed)
     bridge.warning.connect(win._show_toast)
+    bridge.trigger_lost.connect(win.on_trigger_lost)
     # mixer runs once at start-up on the main thread, before any race
     for err in core["mixer_errors"]:
         logger.warning("audio", "mixer_failed", detail=err)
@@ -303,8 +318,12 @@ def main(argv=None) -> int:
     def _end(t_press, code, suspect=False):
         bridge.end.emit(t_press, int(code))
 
+    def _trigger_lost(message):
+        logger.error("trigger", "device_lost", detail=message)
+        bridge.trigger_lost.emit(message)
+
     listeners, fallback, extra_listeners = build_trigger(
-        config, _crossing, _start, _end, logger)
+        config, _crossing, _start, _end, logger, on_lost=_trigger_lost)
     # With an evdev timing device present, the Qt start/crossing fallback is
     # disabled: its time.monotonic() timestamp is not the kernel one (§5.3).
     win.evdev_active = listeners is not None
