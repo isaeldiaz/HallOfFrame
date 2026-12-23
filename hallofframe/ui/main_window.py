@@ -94,7 +94,7 @@ class MainWindow(QMainWindow):
         # True once main.py has built an evdev trigger: the Qt start/crossing
         # caps and shortcuts are then disabled so a click or keypress can never
         # supply a Qt-loop timestamp in place of the kernel one (§5.3, §6.4).
-        self.evdev_active = False
+        self._evdev_active = False
         # True once main.py has built a separate (ungrabbed) end-device
         # listener: that keyboard's F12 then arrives through evdev, so the Qt
         # F12 shortcut must stand down or every race ends twice.
@@ -202,6 +202,16 @@ class MainWindow(QMainWindow):
         self._install_keymap()
         self._apply_state(self._derive())
         self._update_status()
+
+    @property
+    def evdev_active(self) -> bool:
+        return self._evdev_active
+
+    @evdev_active.setter
+    def evdev_active(self, active: bool) -> None:
+        # main.py assigns this after the Ready screen has rendered its checks.
+        self._evdev_active = active
+        self.ready.set_checks(self._pre_race_checks())
 
     # ------------------------------------------------------------------ wiring
     def _connect_controller(self) -> None:
@@ -521,18 +531,27 @@ class MainWindow(QMainWindow):
         grabbed = "trigger device grabbed" if trig["grab_device"] else "grab disabled"
         return f"{grabbed} · {dev}"
 
+    def _trigger_check(self) -> dict:
+        device = self.config.section("trigger")["device_path"]
+        if self.evdev_active:
+            return {"mark": "✓", "label": "Trigger device",
+                    "detail": device or "—", "accent": styles.GREEN}
+        # No path here: a by-id name plus this text overflows the fixed column.
+        why = "device not opened" if device else "no device set"
+        return {"mark": "!", "label": "Trigger device",
+                "detail": f"{why} · Qt keys, degraded timing",
+                "accent": styles.AMBER}
+
     def _pre_race_checks(self) -> list[dict]:
         alive, fps, _ = self.buffer.health()
-        trig = self.config.section("trigger")
         disk = shutil.disk_usage(self.config.data_root).free / 1e9
         checks = [
-            {"mark": "✓", "label": "MJPEG stream", "detail": f"{fps:.1f} fps",
+            {"mark": "✓" if alive else "✗", "label": "MJPEG stream",
+             "detail": f"{fps:.1f} fps",
              "accent": styles.GREEN if alive else styles.RED},
             {"mark": "✓", "label": "Calibration Δ",
              "detail": self._cal_detail or "ok", "accent": styles.GREEN},
-            {"mark": "✓", "label": "Trigger device",
-             "detail": (trig["device_path"] or "Qt fallback") or "—",
-             "accent": styles.GREEN},
+            self._trigger_check(),
             {"mark": "✓", "label": "Disk headroom", "detail": f"{int(disk)} GB free",
              "accent": styles.GREEN},
         ]
