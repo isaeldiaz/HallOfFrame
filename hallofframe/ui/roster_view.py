@@ -34,6 +34,9 @@ class RosterView:
         self._state = state or (lambda: None)
         self._focused_race_id = focused_race_id or (lambda: None)
         self._recompute = recompute or (lambda: None)
+        # The host also carries banners that are not the roster's (resume
+        # prompt, trigger lost), so a re-render removes only these.
+        self._banners: list[Banner] = []
 
     # ------------------------------------------------------------------ loading
     def load(self, path: str | None = None) -> None:
@@ -89,18 +92,24 @@ class RosterView:
                               duplicates=len(result.duplicates),
                               dup_callback=self.show_duplicates)
 
+    def _add_banner(self, banner: Banner) -> None:
+        self._banners.append(banner)
+        self.banner_host.add_banner(banner)
+
     def render_banner(self, result, recorded: set) -> None:
-        self.banner_host.clear()
+        for banner in self._banners:
+            self.banner_host.remove(banner)
+        self._banners.clear()
         if not result.ok:
             if result.missing:
-                self.banner_host.add_banner(Banner(
+                self._add_banner(Banner(
                     styles.AMBER,
                     f"No roster at {result.path}",
                     "Nothing was created. Racing without a roster is allowed.",
                     [("Load roster…", self.load_dialog),
                      ("Write an example roster", self.write_example)]))
             elif result.file_error:
-                self.banner_host.add_banner(Banner(
+                self._add_banner(Banner(
                     styles.RED,
                     f"Roster unreadable · {os.path.basename(result.path)}",
                     result.file_error,
@@ -118,7 +127,7 @@ class RosterView:
                     f"{n} line{'s' if n != 1 else ''} skipped (lines {lines})")
             if result.warnings:
                 parts.append(" · ".join(result.warnings))
-            self.banner_host.add_banner(Banner(
+            self._add_banner(Banner(
                 styles.AMBER, " · ".join(parts),
                 "Good rows still loaded. Racing without a full roster is allowed.",
                 [("Reload", self.reload),
@@ -133,12 +142,12 @@ class RosterView:
                         f" · lines {l_a} and {l_b}")
             if len(result.duplicates) > 1:
                 headline += f" (+{len(result.duplicates) - 1} more)"
-            self.banner_host.add_banner(Banner(
+            self._add_banner(Banner(
                 styles.AMBER, headline,
                 "Rows are not silently dropped. Resolve in the file, or keep the first.",
                 [("Show both", self.show_duplicates), ("Reload", self.reload)]))
         if dropped:
-            self.banner_host.add_banner(Banner(
+            self._add_banner(Banner(
                 styles.BLUE,
                 f"{len(dropped)} recorded race{'s' if len(dropped) != 1 else ''}"
                 " are not in this roster",
