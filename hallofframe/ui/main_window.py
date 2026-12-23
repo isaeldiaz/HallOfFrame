@@ -91,12 +91,11 @@ class MainWindow(QMainWindow):
     state_changed = Signal(object)
 
     def __init__(self, config, controller: CaptureController,
-                 buffer: FrameBuffer, trigger=None, logger=None):
+                 buffer: FrameBuffer, logger=None):
         super().__init__()
         self.config = config
         self.controller = controller
         self.buffer = buffer
-        self.trigger = trigger
         # True once main.py has built an evdev trigger: the Qt start/crossing
         # caps and shortcuts are then disabled so a click or keypress can never
         # supply a Qt-loop timestamp in place of the kernel one (§5.3, §6.4).
@@ -167,8 +166,6 @@ class MainWindow(QMainWindow):
         self.about = AboutOverlay(self.config, root)
 
         # --- timers ---
-        self.clock_timer = QTimer(self)
-        self.clock_timer.timeout.connect(self._tick_clock)
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self._update_status)
         self.status_timer.start(500)
@@ -181,7 +178,6 @@ class MainWindow(QMainWindow):
         self._cal_ok = True
         self._cal_detail = ""
         self._cal_check_at = 0.0
-        self._last_capture: int | None = None
         self._last_state = None
         self._advance_race_default = False
         self._resume_banner: Banner | None = None
@@ -297,7 +293,6 @@ class MainWindow(QMainWindow):
 
     def _set_trigger_label(self) -> None:
         trig = self.config.section("trigger")
-        start = keycode_names(trig["start_keycodes"])
         end = keycode_names(trig["end_keycodes"])
         device = trig["device_path"] or "Qt fallback"
         if self._single_key_mode():
@@ -433,7 +428,6 @@ class MainWindow(QMainWindow):
 
     def _update_health(self) -> None:
         _, fps, _ = self.buffer.health()
-        fps = self.trigger.fps if (self.trigger and fps <= 0) else fps
         free = shutil.disk_usage(self.config.data_root).free / 1e9
         self.band.set_health(self._health_labels())
         self.band.set_health_value("Stream", f"{fps:.1f} fps",
@@ -523,14 +517,12 @@ class MainWindow(QMainWindow):
         if page is not None and self.center.currentWidget() is not page:
             self.center.setCurrentWidget(page)
 
-        # clock timer only during recording
+        # the race screen runs its own clock timer between begin() and end()
         if state == AppState.RECORDING:
             self.recording.begin(self.controller.t0)
-            self.clock_timer.start(50)
             self.recording.focus_scratchpad()
         else:
             self.recording.end()
-            self.clock_timer.stop()
             # Drop any number typed but never committed so it cannot leak into
             # the next race's first crossing.
             if self.scratchpad is not None:
@@ -595,10 +587,6 @@ class MainWindow(QMainWindow):
         if self.config.section("timing")["viewing_mode"] != "screen":
             return None
         return self._cal_latency_ms() / 1000.0 if self._cal_latency_ms() else None
-
-    def _tick_clock(self) -> None:
-        if self.controller.running and self.controller.t0 is not None:
-            self.recording.set_clock(time.monotonic() - self.controller.t0)
 
     # -------------------------------------------------------------------- events
     def _scratch_arm_block(self) -> str | None:
@@ -700,7 +688,6 @@ class MainWindow(QMainWindow):
             return
         if self.controller.running:
             self.session.race_started(self.controller.race_id)
-            self._last_capture = None
             self.recording.clear_captures()
             # A new race supersedes the startup "un-ended race" offer.
             self._clear_resume_banner()
@@ -776,7 +763,6 @@ class MainWindow(QMainWindow):
             "image_flag": cap.image_flag,
             "suspect": cap.debounce_suspect,
         })
-        self._last_capture = cap.sequence
 
     def on_image_ready(self, sequence: int, path: str) -> None:
         self.recording.update_image(sequence, str(self.config.data_root / path))

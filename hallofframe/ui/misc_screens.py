@@ -6,7 +6,6 @@ prompt. Both are non-modal states of the one window — not dialogs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..render import format_elapsed
