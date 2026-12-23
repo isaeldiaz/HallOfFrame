@@ -365,3 +365,61 @@ def test_concurrent_edit_refused(csv_path, method, args):
     csv_path.write_text("999,1,Changed on disk\n", encoding="utf-8")
     with pytest.raises(RosterWriteError):
         getattr(r, method)(*args)
+
+
+# --- one-column legacy roster: every edit must keep every race -------------
+
+@pytest.fixture(params=[",", ";"])
+def legacy_csv(tmp_path, request):
+    """Names only, no header; the quoted first name holds the other file's
+    delimiter candidate so both the comma and semicolon readers are covered."""
+    p = tmp_path / "races.csv"
+    first = "Men, final" if request.param == "," else "Men; final"
+    p.write_text(f'"{first}"\nWomen\n\nMixed\n', encoding="utf-8")
+    assert load_races(p).delimiter == request.param
+    return p, first
+
+
+def _names(p):
+    return [(r.race_no, r.heat_no, r.name) for r in load_races(p).races]
+
+
+def test_legacy_add_keeps_existing_races(legacy_csv):
+    p, first = legacy_csv
+    _result, outcome = Roster(str(p)).add("7", "1", "New",
+                                          after_key=("name", "women", ""))
+    assert outcome == "ok"
+    assert _names(p) == [("", "", first), ("", "", "Women"),
+                         ("7", "1", "New"), ("", "", "Mixed")]
+    assert load_races(p).errors == []
+
+
+def test_legacy_skip_and_unskip(legacy_csv):
+    p, first = legacy_csv
+    r = Roster(str(p))
+    r.skip(("name", "women", ""), True)
+    assert r.skipped_keys() == {("name", "women", "")}
+    r.skip(("name", "women", ""), False)
+    assert r.skipped_keys() == set()
+    assert [n for _, _, n in _names(p)] == [first, "Women", "Mixed"]
+
+
+def test_legacy_rename(legacy_csv):
+    p, first = legacy_csv
+    Roster(str(p)).rename(("name", "women", ""), "Ladies")
+    assert _names(p) == [("", "", first), ("", "", "Ladies"),
+                         ("", "", "Mixed")]
+
+
+def test_legacy_move(legacy_csv):
+    p, first = legacy_csv
+    Roster(str(p)).move(("name", "women", ""), -1)
+    assert [n for _, _, n in _names(p)] == ["Women", first, "Mixed"]
+
+
+def test_ragged_one_cell_row_in_wide_file_is_not_promoted(tmp_path):
+    p = tmp_path / "races.csv"
+    p.write_text("101,1,Final A\nstray\n", encoding="utf-8")
+    Roster(str(p)).add("102", "1", "Final B")
+    assert _names(p) == [("101", "1", "Final A"), ("102", "1", "Final B")]
+    assert [line for line, _msg in load_races(p).errors] == [3]

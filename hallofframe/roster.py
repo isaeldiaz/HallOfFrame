@@ -400,6 +400,10 @@ def mutate_roster(csv_path, mutate, expected: list[list[str]] | None = None) -> 
     while current and not any(_cell(c) for c in current[0]):
         current = current[1:]
     if not current or _cell(current[0][0]).lower() not in HEADER_ALIASES:
+        if current and len(current[0]) == 1:
+            # One-column legacy roster (same rule as load_races): the lone cell
+            # is the name, so padding must not leave it in race_no.
+            current = [["", "", r[0]] if len(r) == 1 else r for r in current]
         current = [list(HEADER_5)] + current
     new_rows = mutate(current)
     if not new_rows:
