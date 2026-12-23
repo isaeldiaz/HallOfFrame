@@ -633,7 +633,21 @@ class CaptureController:
             return True
         # The window is centered on the edited time, not the (now immutable) press.
         target = race["t0_monotonic"] + row["elapsed_s"] - row["delta_used"]
-        target_ms = round((target - race["t0_monotonic"]) * 1000)
+        self._repick_primary(row, round((target - race["t0_monotonic"]) * 1000))
+        self._emit("time_changed", capture_id=capture_id,
+                   sequence=row["sequence"], elapsed_s=row["elapsed_s"],
+                   source="manual")
+        if (self.running and race_id == self.race_id
+                and self.buffer.window(target, self.window_before_s,
+                                       self.window_after_s)):
+            self._select_images(capture_id, row["sequence"], target, self.race_dir)
+        return True
+
+    def _repick_primary(self, cap, target_ms: int) -> None:
+        """Move a capture row's selection target to *target_ms* and attach the
+        stored frame nearest it (``missing`` when there is none). Never moves
+        the published time."""
+        capture_id = cap["id"]
         self.storage.update_capture(capture_id, target_ms=target_ms)
         frames = self.storage.frames_for_capture(capture_id)
         primary = nearest(frames, target_ms) if frames else None
@@ -645,16 +659,8 @@ class CaptureController:
             self.storage.set_primary(capture_id, primary["id"], bind_time=False)
             # A photo is attached again, so a stale 'missing' must not survive.
             # ('approximate' is a live-buffer judgement and is left as it was.)
-            if row["image_flag"] == "missing":
+            if cap["image_flag"] == "missing":
                 self.storage.update_capture(capture_id, image_flag=None)
-        self._emit("time_changed", capture_id=capture_id,
-                   sequence=row["sequence"], elapsed_s=row["elapsed_s"],
-                   source="manual")
-        if (self.running and race_id == self.race_id
-                and self.buffer.window(target, self.window_before_s,
-                                       self.window_after_s)):
-            self._select_images(capture_id, row["sequence"], target, self.race_dir)
-        return True
 
     def reset_time_to_press(self, capture_id: int) -> float | None:
         """Revert a crossing to its raw press time ("time from press").
@@ -671,18 +677,7 @@ class CaptureController:
             return None
         elapsed = self._press_elapsed(cap, race)
         target = race["t0_monotonic"] + elapsed - cap["delta_used"]
-        target_ms = round((target - race["t0_monotonic"]) * 1000)
-        self.storage.update_capture(capture_id, target_ms=target_ms)
-        frames = self.storage.frames_for_capture(capture_id)
-        primary = nearest(frames, target_ms) if frames else None
-        if primary is None:
-            self.storage.update_capture(
-                capture_id, image_flag="missing",
-                primary_frame_id=None, primary_image=None)
-        else:
-            self.storage.set_primary(capture_id, primary["id"], bind_time=False)
-            if cap["image_flag"] == "missing":
-                self.storage.update_capture(capture_id, image_flag=None)
+        self._repick_primary(cap, round((target - race["t0_monotonic"]) * 1000))
         self.storage.set_elapsed(capture_id, elapsed, "press")
         self._emit("time_changed", capture_id=capture_id,
                    sequence=cap["sequence"], elapsed_s=elapsed, source="press")
