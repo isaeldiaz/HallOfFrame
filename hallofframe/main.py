@@ -250,6 +250,37 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None,
     return primary, fallback, extras
 
 
+def start_transport(transport, logger, notify) -> None:
+    """Bring up the USB tunnel; a failure is logged and shown, never fatal
+    (timing works without the stream, and the monitor keeps retrying)."""
+    try:
+        transport.check_device()
+        transport.start()
+        transport.wait_until_ready()
+    except TransportError as exc:
+        logger.warning("transport", "start_failed", reason=str(exc))
+        notify(str(exc))
+
+
+def shutdown(*, controller, listeners, reader, transport, logger, monitor_stop,
+             extra=()) -> None:
+    """Stop every background part in order; one failure never skips the rest.
+
+    ``extra`` callables run first, while the controller's writer still accepts
+    jobs. They must return promptly: queued crossings are committed after them.
+    """
+    monitor_stop.set()
+    steps = [*extra, controller.stop,
+             *(ln.stop for ln in listeners if ln is not None),
+             reader.stop, transport.stop]
+    for step in steps:
+        try:
+            step()
+        except Exception as exc:
+            logger.warning("app", "shutdown_step_failed", reason=str(exc))
+    logger.stop()
+
+
 def main(argv=None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     config_path = argv[0] if argv else None
@@ -367,14 +398,8 @@ def main(argv=None) -> int:
     import threading
 
     transport = core["transport"]
-    try:
-        transport.check_device()
-        transport.start()
-        transport.wait_until_ready()
-    except TransportError as exc:
-        logger.warning("transport", "start_failed", reason=str(exc))
-        if hasattr(win, "show_error"):
-            win.show_error(str(exc))
+    start_transport(transport, logger,
+                    lambda message: win._show_toast(message, timeout_ms=0))
 
     def _monitor_transport():
         """Keep iproxy alive. While racing, restarts are unlimited (§6.5);
@@ -402,17 +427,10 @@ def main(argv=None) -> int:
 
     core["reader"].start()
 
-    def _cleanup():
-        _monitor_stop.set()
-        core["controller"].stop()
-        for listener in [listeners] + extra_listeners:
-            if listener is not None:
-                listener.stop()
-        core["reader"].stop()
-        transport.stop()
-        logger.stop()
-
-    app.aboutToQuit.connect(_cleanup)
+    app.aboutToQuit.connect(lambda: shutdown(
+        controller=core["controller"], listeners=[listeners] + extra_listeners,
+        reader=core["reader"], transport=transport, logger=logger,
+        monitor_stop=_monitor_stop))
     return app.exec()
 
 
