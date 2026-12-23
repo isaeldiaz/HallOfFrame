@@ -86,7 +86,6 @@ class AudioRecorder:
         self.recording = False
         self.dropped_blocks = 0
         self._source = None
-        self._queue = None
         self._capture = None
         self._writer = None
         self._stop = threading.Event()
@@ -95,30 +94,44 @@ class AudioRecorder:
         """Begin recording; spawns only the audio-capture daemon thread."""
         self.recording = True
         self.dropped_blocks = 0
-        self._stop.clear()
-        self._capture = threading.Thread(target=self._capture_run, args=(race_id, path),
+        # One event per recording: a capture thread that outlived stop()'s join
+        # timeout must not be "un-stopped" by the next race.
+        stop = self._stop = threading.Event()
+        self._capture = threading.Thread(target=self._capture_run,
+                                         args=(race_id, path, stop),
                                          name="audio-capture", daemon=True)
         self._capture.start()
 
-    def _capture_run(self, race_id: int, path: Path) -> None:
+    def _capture_run(self, race_id: int, path: Path, stop: threading.Event) -> None:
         src = None
+        first = b""
         try:
             src = self._source = self._source_factory()
             src.open()
+            first = src.read()
+            t_start = self._clock() - BLOCK_FRAMES / RATE
+            if first == b"" and not stop.is_set():
+                raise OSError(_source_error(src) or "no data from the recorder")
         except Exception as exc:
+            first = b""
             self._report(f"audio: {exc} — race continues without audio")
+        if first == b"":
+            # Nothing was recorded: no writer, so no empty WAV, and no on_ready.
             self.recording = False
+            if src is not None:
+                try:
+                    src.close()
+                except Exception:
+                    pass
             return
         # The capture thread owns the source: it closes it in ``finally`` even if
         # stop() ran before ``self._source`` was assigned.
-        q = self._queue = queue.Queue(maxsize=self._queue_blocks)
-        self._writer = threading.Thread(target=self._writer_run, args=(path,),
+        q = queue.Queue(maxsize=self._queue_blocks)
+        self._writer = threading.Thread(target=self._writer_run, args=(path, q),
                                         name="audio-writer", daemon=True)
         self._writer.start()
         pending_drops = 0
         try:
-            first = src.read()
-            t_start = self._clock() - BLOCK_FRAMES / RATE
             if self.on_ready is not None:
                 try:
                     self.on_ready(race_id, path, t_start)
@@ -127,7 +140,11 @@ class AudioRecorder:
             q.put_nowait((0, first))
             while True:
                 block = src.read()
-                if block == b"" or self._stop.is_set():
+                if stop.is_set():
+                    break
+                if block == b"":
+                    reason = _source_error(src) or "the recorder stopped"
+                    self._report(f"audio: {reason} — recording incomplete")
                     break
                 try:
                     q.put_nowait((pending_drops, block))
@@ -146,7 +163,7 @@ class AudioRecorder:
                 except Exception:
                     pass
 
-    def _writer_run(self, path: Path) -> None:
+    def _writer_run(self, path: Path, q: queue.Queue) -> None:
         sink = None
         reported = False
         try:
@@ -156,7 +173,7 @@ class AudioRecorder:
             self._report(f"audio: {exc} — race continues without audio")
         try:
             while True:
-                ndrop, block = self._queue.get()
+                ndrop, block = q.get()
                 if sink is not None:
                     try:
                         if ndrop:
@@ -181,7 +198,9 @@ class AudioRecorder:
         self._stop.set()
         self._close_source()
         deadline = time.monotonic() + timeout
-        for thread in (self._capture, self._writer):
+        for name in ("_capture", "_writer"):
+            # Looked up per step: the capture thread creates the writer.
+            thread = getattr(self, name)
             if thread is not None and thread.is_alive():
                 thread.join(max(0.0, deadline - time.monotonic()))
         # Re-close in case the capture thread assigned the source after our first
@@ -208,6 +227,12 @@ class AudioRecorder:
                 pass
 
 
+def _source_error(src) -> str:
+    """The source's own reason for ending, or "" when it cannot give one."""
+    last_error = getattr(src, "last_error", None)
+    return last_error() if last_error is not None else ""
+
+
 def arecord_argv(device: str, binary: str = "arecord") -> list[str]:
     return [binary, "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"]
 
@@ -219,13 +244,34 @@ class ArecordSource:
         self._argv = argv if argv is not None else arecord_argv(device)
         self._proc = None
         self._closed = False
+        self._stderr_line = ""
+        self._stderr_thread: threading.Thread | None = None
 
     def open(self) -> None:
         if self._proc is not None:
             self.close()
+        self._stderr_line = ""
         self._proc = subprocess.Popen(self._argv, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL)
+                                      stderr=subprocess.PIPE)
         self._closed = False
+        # Drained continuously: a full stderr pipe would block arecord.
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr, args=(self._proc.stderr,),
+            name="arecord-stderr", daemon=True)
+        self._stderr_thread.start()
+
+    def _drain_stderr(self, stream) -> None:
+        with stream:
+            for raw in stream:
+                line = raw.decode("utf-8", "replace").strip()
+                if line:
+                    self._stderr_line = line
+
+    def last_error(self) -> str:
+        """arecord's last stderr line, for use after read() returned b""."""
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(0.5)
+        return self._stderr_line
 
     def read(self) -> bytes:
         if self._proc is None or self._closed:
