@@ -15,7 +15,6 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QLineEdit
 
-from hallofframe.controller import CaptureController
 from hallofframe.session import Phase
 from hallofframe.ui.scratchpad_widget import ScratchpadWidget
 from hallofframe.ui.state import AppState
@@ -23,48 +22,29 @@ from hallofframe.ui.state import AppState
 pytestmark = pytest.mark.qt
 
 
-def _build(inst, config, storage, buffer, qapp, enabled: bool) -> None:
-    from hallofframe.ui.main_window import MainWindow
-
-    inst.app = qapp
-    inst.config = config(
+def _build(inst, make, enabled: bool) -> None:
+    env = make(
+        show=True, alive=True,
         scratchpad={"enabled": enabled},
         timing={"viewing_mode": "screen", "image_mode": "off"},
         trigger={"device_path": "/dev/input/event-test", "grab_device": False},
     )
-    inst.storage = storage
-    inst.buffer = buffer
-    inst.buffer.health = lambda: (True, 30.0, 0.1)
-    inst.controller = CaptureController(inst.config, inst.storage, inst.buffer)
-    inst.win = MainWindow(inst.config, inst.controller, inst.buffer)
+    inst.app, inst.storage = env.app, env.storage
+    inst.controller, inst.win = env.controller, env.win
     # main.py sets this once an evdev listener is built; the arm gate needs it.
     inst.win.evdev_active = True
-    inst.win.show()
-    qapp.processEvents()
     inst.events = []
     inst.controller.events = lambda k, p: inst.events.append((k, p))
 
 
-def _teardown(inst) -> None:
-    inst.win.status_timer.stop()
-    inst.controller.stop()
-    inst.win.close()
+@pytest.fixture
+def scratch_env(request, main_window_env):
+    _build(request.instance, main_window_env, True)
 
 
 @pytest.fixture
-def scratch_env(request, data_root, config, storage, buffer, qapp):
-    inst = request.instance
-    _build(inst, config, storage, buffer, qapp, True)
-    yield
-    _teardown(inst)
-
-
-@pytest.fixture
-def scratch_env_disabled(request, data_root, config, storage, buffer, qapp):
-    inst = request.instance
-    _build(inst, config, storage, buffer, qapp, False)
-    yield
-    _teardown(inst)
+def scratch_env_disabled(request, main_window_env):
+    _build(request.instance, main_window_env, False)
 
 
 @pytest.mark.usefixtures("scratch_env")
