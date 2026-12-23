@@ -8,6 +8,7 @@ importing each other's heavy modules. This module must not import
 from __future__ import annotations
 
 import datetime
+import math
 
 
 def format_elapsed(elapsed_s: float) -> str:
@@ -56,7 +57,7 @@ def parse_elapsed(text: str) -> float | None:
         seconds = float(seconds)
     except ValueError:
         return None
-    if minutes < 0 or seconds < 0:
+    if minutes < 0 or seconds < 0 or not math.isfinite(seconds):
         return None
     if had_colon and seconds >= 60:
         return None

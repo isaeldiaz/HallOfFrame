@@ -38,6 +38,10 @@ class TestExport(unittest.TestCase):
         for bad in ("", "abc", "1:99", "6:12:x", "1:2:3"):
             self.assertIsNone(parse_elapsed(bad), f"{bad!r} must be rejected")
 
+    def test_parse_elapsed_rejects_non_finite(self):
+        for bad in ("nan", "inf", "-inf", "infinity", "1:nan", "1e999"):
+            self.assertIsNone(parse_elapsed(bad), f"{bad!r} must be rejected")
+
     def test_columns_and_order(self):
         self.storage.insert_capture(self.race_id, 1, 2000.0, 2000.0, 1.0, 0.0,
                                     bow_number="07")
