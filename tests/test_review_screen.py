@@ -227,6 +227,15 @@ class TestReviewScreen(unittest.TestCase):
                         "a focused text field must get its own characters")
 
     # --- 5. navigation must survive a focused bow field -------------------
+    def test_bow_edited_back_to_its_loaded_value_is_persisted(self):
+        screen = self.review()
+        seq = screen._selected_seq
+        bow = screen.list._rows[seq].bow_edit
+        for text in ("8", "", "7", "8", "7"):
+            bow.setText(text)
+            bow.editingFinished.emit()
+            self.assertEqual(self.bows()[seq] or "", text)
+
     def test_shift_arrow_and_up_down_work_from_a_bow_field(self):
         screen = self.review()
         screen.setFocus()
@@ -280,6 +289,28 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual(screen._selected_seq, 2)
         self.key(Qt.Key_Down)
         self.assertEqual(screen._selected_seq, 3)
+
+    def test_navigation_follows_the_displayed_order(self):
+        # Crossing 1 moves between 2 and 3, so the list reads 2, 1, 3. A deleted
+        # row is still stepped onto, and both ends wrap around.
+        screen = self.review()
+        screen._time_edited(1, "2.500")
+        screen._delete(1)
+        self.assertEqual(screen.list.sequences(), [2, 1, 3])
+        screen._select(2)
+        screen.setFocus()
+        self.app.processEvents()
+        for key, expected in ((Qt.Key_Down, 1), (Qt.Key_Down, 3),
+                              (Qt.Key_Down, 2), (Qt.Key_Up, 3)):
+            self.key(key)
+            self.assertEqual(screen._selected_seq, expected)
+        self.key(Qt.Key_Tab)                       # into the bow field of 3
+        for key, expected in ((Qt.Key_Up, 1), (Qt.Key_Down, 3),
+                              (Qt.Key_Return, 2), (Qt.Key_Tab, 1)):
+            self.key(key)
+            self.assertEqual(screen._selected_seq, expected)
+            self.assertIs(self.app.focusWidget(),
+                          screen.list._rows[expected].bow_edit)
 
     def test_save_shows_confirmation(self):
         screen = self.review()
@@ -544,6 +575,24 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual(screen._selected_seq, seq)
         self.assertEqual(screen.list._rows[seq].src_lbl.text(), "·p")
 
+    def test_reaffirming_the_frame_keeps_a_time_being_typed(self):
+        screen = self.review()
+        time_edit = screen.list._rows[screen._selected_seq].time_edit
+        time_edit.setText("9.9")
+        self.assertTrue(screen._commit_selected_frame())
+        self.assertEqual(time_edit.text(), "9.9")
+
+    def test_retyping_the_same_time_reformats_it_and_marks_it_manual(self):
+        screen = self.review()
+        seq = screen._selected_seq
+        row = screen.list._rows[seq]
+        row.time_edit.setText("1.0")
+        screen._time_edited(seq, "1.0")
+        self.assertEqual(row.time_edit.text(), format_elapsed(1.0))
+        self.assertEqual(row.src_lbl.text(), "·m")
+        screen.reset_selected_time()
+        self.assertEqual(row.src_lbl.text(), "·p")
+
     def test_caption_shows_the_frame_delta(self):
         screen = self.review()
         screen.setFocus()
@@ -553,6 +602,20 @@ class TestReviewScreen(unittest.TestCase):
         self.assertIn("frame +1", screen.offset_lbl.text(),
                       "one step off the press frame must read +1")
         self.assertIn("(press ", screen.offset_lbl.text())
+
+    def test_start_time_edit_keeps_the_press_time_of_a_resumed_race(self):
+        # After a reconstructed resume the press time is a wall-clock difference;
+        # the edit shifts both ends of it.
+        race = self.storage.get_race(self.race_id)
+        self.storage.mark_race_reconstructed(self.race_id, -50.0)
+        screen = self.review()
+        before = screen._caption()
+        hh, mm, ss = (int(p) for p in screen.start_edit.text().split(":"))
+        screen.start_edit.setText(f"{(hh + 1) % 24:02d}:{mm:02d}:{ss:02d}")
+        screen._save_start_time()
+        self.assertNotEqual(self.storage.get_race(self.race_id)["t0_wall"],
+                            race["t0_wall"])
+        self.assertEqual(screen._caption(), before)
 
     def test_time_edit_then_enter_keeps_focus_in_the_next_bow(self):
         # A real time edit triggers refresh_time -> _rebuild, which must not drop

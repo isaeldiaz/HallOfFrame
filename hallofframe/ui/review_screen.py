@@ -35,11 +35,9 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QWidget)
 
 from . import styles
-from .audio_view import AudioView
 from .crossing_list import CrossingList
 from .images import load_view
-from ..audio import (RATE, clip_bounds, play_clip, player_error, process_clip,
-                     read_clip, wav_duration_s)
+from .review_audio import ReviewAudio, press_elapsed
 from ..render import format_elapsed, local_hms, parse_elapsed
 
 # Width of the crossing list. Wide enough for a row (thumbnail, mono elapsed,
@@ -230,28 +228,15 @@ class ReviewScreen(QWidget):
         self._frame_paths: dict[int, list] = {}  # capture_id -> [frame dicts]
         self.panel: QWidget | None = None
         self._t0_wall: float | None = None
-        # Monotonic race origin, used to render the press time and the frame
-        # delta in the photo-pane caption ("6:12.55 · frame +2 (press 6:12.48)").
-        # After a reconstructed resume the monotonic origin is on a new boot's
-        # clock, so the wall-clock pair is used instead (N4).
-        self._t0_mono: float | None = None
-        self._t0_reconstructed = False
+        # The race row as loaded with the captures: the origin of the press time
+        # in the photo-pane caption ("6:12.55 · frame +2 (press 6:12.48)").
+        self._race = None
         # Deletion history, oldest first, so ``U`` can undo more than the last
         # removal (capture ids; reset when a different race is loaded).
         self._undo_stack: list[int] = []
         self._stack_race_id: int | None = None
-        self._audio_path = None
-        self._audio_offset = None
-        self._player = None
-        # The processed clip used for playback, so playback can start at a point
-        # inside it without re-reading the WAV. Dropped when the selection
-        # changes (a clip of another crossing must never be replayed).
-        self._clip: dict | None = None
-        # The fixed waveform: the WAV seconds spanning the first to the last
-        # crossing. Built once per race; the selection only moves the red mark.
-        self._span_start: float | None = None
-        self._span_dur = 0.0
-        self._wave_key: tuple | None = None
+        self.audio = ReviewAudio(controller.config, data_root, parent=self)
+        self.audio.notify.connect(self.notify)
         self._filter_installed = False
 
         root = QHBoxLayout(self)
@@ -282,9 +267,6 @@ class ReviewScreen(QWidget):
         self.play_btn.setFocusPolicy(Qt.NoFocus)
         self.play_btn.clicked.connect(self.play_selected)
         header.addWidget(self.play_btn)
-        self._play_timer = QTimer(self)
-        self._play_timer.setInterval(200)
-        self._play_timer.timeout.connect(self._poll_player)
         header.addStretch(1)
         step_hint = QLabel("Shift+←/→ to step frames · ±500 ms · Esc leaves a field")
         step_hint.setStyleSheet(f"color:{styles.TEXT_FAINT}; font-size:15px;")
@@ -338,9 +320,7 @@ class ReviewScreen(QWidget):
 
         self.scrubber = _Scrubber()
         lv.addWidget(self.scrubber)
-        self.audio_view = AudioView()
-        self.audio_view.seek_requested.connect(self._seek_audio)
-        lv.addWidget(self.audio_view)
+        lv.addWidget(self.audio.view)
         # The photo column yields first on a narrow screen: the crossing list is
         # what the operator is aiming at, and nothing in this column may set a
         # floor that pushes the list past the right edge.
@@ -386,33 +366,24 @@ class ReviewScreen(QWidget):
                               self.race_id, include_deleted=True)]
         row = self.controller.storage.get_race(self.race_id)
         self._t0_wall = row["t0_wall"] if row else None
-        self._t0_mono = row["t0_monotonic"] if row else None
-        self._t0_reconstructed = bool(row["t0_reconstructed"]) if row else False
-        self._audio_offset = row["audio_t0_offset_s"] if row else None
-        self._audio_path = None
-        if row is not None and row["audio_path"]:
-            candidate = self.data_root / row["audio_path"]
-            if candidate.exists():
-                self._audio_path = candidate
-        self.play_btn.setEnabled(self._audio_path is not None)
-        self.play_btn.setToolTip("" if self._audio_path is not None
+        self._race = row
+        self.audio.load(row, self._captures)
+        self.play_btn.setEnabled(self.audio.has_audio)
+        self.play_btn.setToolTip("" if self.audio.has_audio
                                  else "no recording for this race")
         self.start_edit.setText(
             local_hms(self._t0_wall) if self._t0_wall is not None else "")
-        self.list.clear()
-        for c in self._captures:
-            self.list.add({
-                "sequence": c["sequence"],
-                "elapsed_s": c["elapsed_s"],
-                "elapsed_source": c["elapsed_source"],
-                "image_path": str(self.data_root / c["primary_image"])
-                              if c["primary_image"] else None,
-                "image_flag": c["image_flag"],
-                "suspect": bool(c["debounce_suspect"]),
-                "bow": c["bow_number"] or "",
-                "deleted": bool(c["deleted"]),
-            })
-        self._load_waveform()
+        self.list.set_rows([{
+            "sequence": c["sequence"],
+            "elapsed_s": c["elapsed_s"],
+            "elapsed_source": c["elapsed_source"],
+            "image_path": str(self.data_root / c["primary_image"])
+                          if c["primary_image"] else None,
+            "image_flag": c["image_flag"],
+            "suspect": bool(c["debounce_suspect"]),
+            "bow": c["bow_number"] or "",
+            "deleted": bool(c["deleted"]),
+        } for c in self._captures])
         if self._captures:
             # Select the first live crossing; fall back to the first row when
             # every crossing has been deleted.
@@ -424,7 +395,6 @@ class ReviewScreen(QWidget):
             # reviewed race's selection and photo (the screen is reused).
             self._selected_seq = None
             self._current_capture = None
-            self._clip = None
             self.list.set_selected(None)
             self.counter.setText("")
             self.photo.set_frame(None, "no crossings")
@@ -432,9 +402,8 @@ class ReviewScreen(QWidget):
             self.offset_lbl.setText("")
 
     def _select(self, sequence: int) -> None:
-        self._clip = None
-        self.stop_playback()
         self._selected_seq = sequence
+        self.audio.select(self._selected_capture())
         self.list.set_selected(sequence)
         idx = next((i for i, c in enumerate(self._captures)
                     if c["sequence"] == sequence), 0)
@@ -443,7 +412,6 @@ class ReviewScreen(QWidget):
             f"{sequence}</span> of {len(self._captures)}")
         self._show_capture(sequence)
         self._show_primary()
-        self._move_press_mark()
 
     def _show_capture(self, sequence: int) -> None:
         cap = next((c for c in self._captures if c["sequence"] == sequence), None)
@@ -504,130 +472,13 @@ class ReviewScreen(QWidget):
         if cap is None:
             return ""
         elapsed = cap["elapsed_s"]
-        press = self._press_elapsed(cap)
+        press = press_elapsed(self._race, cap)
         if press is None:
             return format_elapsed(elapsed)
         fps = float(getattr(self.controller, "preview_fps", 30.0) or 30.0)
         frames = round((elapsed - press) * fps)
         return (f"{format_elapsed(elapsed)} · frame {frames:+d} "
                 f"(press {format_elapsed(press)})")
-
-    def _press_elapsed(self, cap: dict) -> float | None:
-        """The crossing's raw press elapsed, boot-independent (N4-safe)."""
-        if self._t0_reconstructed and self._t0_wall is not None:
-            return cap["t_press_wall"] - self._t0_wall
-        if self._t0_mono is None:
-            return None
-        return cap["t_press"] - self._t0_mono
-
-    # --- waveform ---------------------------------------------------------
-    def _press_wav(self, cap: dict) -> float | None:
-        """The crossing's press in WAV seconds (None when it has no usable audio)."""
-        if cap.get("t0_reconstructed"):
-            return None
-        elapsed = self._press_elapsed(cap)
-        if elapsed is None or self._audio_offset is None:
-            return None
-        return elapsed - self._audio_offset
-
-    def _compute_span(self) -> tuple[float, float] | None:
-        """(start, dur) in WAV seconds from the first to the last crossing press.
-
-        Padded by the play window so every crossing's clip is inside the span,
-        then clamped to the recording. Deleted crossings are included so
-        deleting a row never shifts the waveform."""
-        if self._audio_path is None:
-            return None
-        presses = [p for p in (self._press_wav(c) for c in self._captures)
-                   if p is not None]
-        if not presses:
-            return None
-        try:
-            total_s = wav_duration_s(self._audio_path)
-        except Exception:
-            return None
-        lo = max(0.0, min(presses) - float(self._voice["play_before_s"]))
-        hi = min(total_s, max(presses) + float(self._voice["play_after_s"]))
-        if hi <= lo:
-            return None
-        return (lo, hi - lo)
-
-    def _load_waveform(self) -> None:
-        """Build the fixed first→last-crossing envelope for the loaded race.
-
-        The audio is read only when the span changes (the enclosing
-        ``load_captures`` rebuilds the tick marks either way), so crossing the
-        list, cloning or reloading leaves the waveform untouched."""
-        span = self._compute_span() if bool(self._voice["enabled"]) else None
-        if span is None:
-            self._span_start = None
-            self._span_dur = 0.0
-            self._wave_key = None
-            self._clip = None
-            self.audio_view.clear()
-            return
-        start_s, dur_s = span
-        key = (self.race_id, round(start_s, 3), round(dur_s, 3))
-        if key == self._wave_key:
-            self._clip = None
-            self._update_marks()
-            return
-        try:
-            pcm = read_clip(self._audio_path, start_s, dur_s)
-        except Exception:
-            self._span_start = None
-            self._span_dur = 0.0
-            self._wave_key = None
-            self._clip = None
-            self.audio_view.clear()
-            return
-        self._span_start = start_s
-        self._span_dur = dur_s
-        self._wave_key = key
-        self._clip = None
-        self.audio_view.set_waveform(pcm, dur_s)
-        self._update_marks()
-
-    def _press_in_span(self, cap: dict) -> float | None:
-        """The crossing's press in span seconds, or None when it has no audio."""
-        p = self._press_wav(cap)
-        if p is None or self._span_start is None:
-            return None
-        return p - self._span_start
-
-    def _update_marks(self) -> None:
-        """Fill the waveform's marks: all crossing ticks and the selected red one.
-
-        Every crossing (live or deleted) with audio gets an amber tick, so the
-        tick set never changes; the selected crossing is highlighted red on top.
-        Moving the selection therefore only moves the red line."""
-        if self._span_start is None:
-            return
-        others = []
-        for c in self._captures:
-            p = self._press_in_span(c)
-            if p is not None and 0.0 <= p <= self._span_dur:
-                others.append(p)
-        self.audio_view.set_marks(self._selected_press(), others)
-
-    def _selected_press(self) -> float | None:
-        """The selected crossing's press in span seconds, clamped to the span.
-
-        A crossing whose recording started late can sit before the span; the
-        red mark is pinned to the edge rather than drawn off-canvas."""
-        cap = self._selected_capture()
-        if cap is None:
-            return None
-        p = self._press_in_span(cap)
-        if p is None:
-            return None
-        return min(max(p, 0.0), self._span_dur)
-
-    def _move_press_mark(self) -> None:
-        """Move only the red press mark to follow the selection."""
-        if self._span_start is None:
-            return
-        self.audio_view.set_press(self._selected_press())
 
     # --- persistence ------------------------------------------------------
     def _save_start_time(self) -> None:
@@ -659,6 +510,33 @@ class ReviewScreen(QWidget):
         cap = next((c for c in self._captures if c["sequence"] == sequence), None)
         if cap and (value or "") != (cap["bow_number"] or ""):
             self.controller.set_bow_number(cap["id"], value or None)
+            cap["bow_number"] = value or None
+
+    def _refresh_capture(self, cap: dict) -> None:
+        """Re-read *cap*'s time and image from the DB into the cached dict (in
+        place) and push what changed to its row.
+
+        The bow is left out: a field being typed in must not be overwritten."""
+        fresh = self.controller.storage.capture(cap["id"])
+        if fresh is None:
+            return
+        old_elapsed, old_image = cap["elapsed_s"], cap["primary_image"]
+        for key in ("elapsed_s", "elapsed_source", "image_flag", "target_ms",
+                    "primary_image", "primary_frame_id"):
+            cap[key] = fresh[key]
+        seq = cap["sequence"]
+        if cap["elapsed_s"] != old_elapsed:
+            # Only a real time change rewrites the time field and re-sorts: Tab
+            # re-affirming the same frame must not clobber an in-progress edit.
+            self.list.refresh_time(seq, cap["elapsed_s"], cap["elapsed_source"])
+            self.list.set_selected(self._selected_seq)
+        else:
+            self.list.refresh_source(seq, cap["elapsed_source"])
+        self.list.refresh_flag(seq, cap["image_flag"],
+                               bool(cap["debounce_suspect"]))
+        if cap["primary_image"] != old_image:
+            self.list.update_thumb(seq, str(self.data_root / cap["primary_image"])
+                                   if cap["primary_image"] else None)
 
     def _time_edited(self, sequence: int, raw: str) -> None:
         """Parse and persist an edited elapsed time; revert invalid input.
@@ -685,17 +563,11 @@ class ReviewScreen(QWidget):
         if not self.controller.update_crossing_time(cap["id"], elapsed):
             self.list.refresh_time(sequence, cap["elapsed_s"])
             return
-        cap["elapsed_s"] = elapsed
-        cap["elapsed_source"] = "manual"
-        self.list.refresh_time(sequence, elapsed, "manual")
-        fresh = self.controller.storage.capture(cap["id"])
-        if fresh is not None:
-            cap["image_flag"] = fresh["image_flag"]
-            cap["primary_image"] = fresh["primary_image"]
-            cap["primary_frame_id"] = fresh["primary_frame_id"]
-            cap["target_ms"] = fresh["target_ms"]
-        self.list.refresh_flag(sequence, cap["image_flag"],
-                               bool(cap.get("debounce_suspect")))
+        old_elapsed = cap["elapsed_s"]
+        self._refresh_capture(cap)
+        if cap["elapsed_s"] == old_elapsed:
+            # Same time typed differently ("1.5"): show it as M:SS.cc again.
+            self.list.refresh_time(sequence, old_elapsed)
         if self._selected_seq == sequence:
             self._show_capture(sequence)
             self._show_primary()
@@ -867,12 +739,12 @@ class ReviewScreen(QWidget):
         super().keyPressEvent(event)
 
     def _move_selection(self, delta: int) -> None:
-        if not self._captures:
+        """Step the selection through the list as displayed, wrapping around."""
+        order = self.list.sequences()
+        if not order:
             return
-        idx = next((i for i, c in enumerate(self._captures)
-                    if c["sequence"] == self._selected_seq), 0)
-        idx = (idx + delta) % len(self._captures)
-        self._select(self._captures[idx]["sequence"])
+        idx = order.index(self._selected_seq) if self._selected_seq in order else 0
+        self._select(order[(idx + delta) % len(order)])
 
     def _advance(self, sequence: int) -> None:
         """Save the selected frame, then move focus to the next crossing's bow."""
@@ -904,210 +776,25 @@ class ReviewScreen(QWidget):
         cap = self._selected_capture()
         if cap is None:
             return
-        elapsed = self.controller.reset_time_to_press(cap["id"])
-        if elapsed is None:
+        if self.controller.reset_time_to_press(cap["id"]) is None:
             return
-        cap["elapsed_s"] = elapsed
-        cap["elapsed_source"] = "press"
-        for c in self._captures:
-            if c["id"] == cap["id"]:
-                c["elapsed_s"] = elapsed
-                c["elapsed_source"] = "press"
-        fresh = self.controller.storage.capture(cap["id"])
-        if fresh is not None:
-            cap["primary_image"] = fresh["primary_image"]
-            cap["primary_frame_id"] = fresh["primary_frame_id"]
-            cap["target_ms"] = fresh["target_ms"]
-            cap["image_flag"] = fresh["image_flag"]
-        self.list.refresh_time(cap["sequence"], elapsed, "press")
-        self.list.refresh_flag(cap["sequence"], cap["image_flag"],
-                               bool(cap.get("debounce_suspect")))
-        self.list.set_selected(cap["sequence"])
-        if cap["primary_image"]:
-            self.list.update_thumb(cap["sequence"],
-                                   str(self.data_root / cap["primary_image"]))
+        self._refresh_capture(cap)
         self._show_capture(cap["sequence"])
         self._show_primary()
 
     def play_selected(self) -> None:
-        """Play [press − play_before_s, press + play_after_s] of the race audio."""
-        if not bool(self._voice["enabled"]):
-            return
-        if self._build_clip() is None:
-            self.stop_playback()
-            return
-        self._play_from(0.0)
-
-    def _build_clip(self) -> dict | None:
-        """Read and filter the selected crossing's clip; cache it for playback.
-
-        Returns the clip dict (``pcm`` bytes, ``dur_s`` and ``start_wav`` — the
-        clip start in WAV seconds) or None after emitting a toast. The waveform
-        shows even when ``aplay`` is missing."""
-        cap = self._selected_capture()
-        if cap is None:
-            return None
-        if self._audio_path is None or self._audio_offset is None:  # `is None`: 0.0 is valid
-            self.notify.emit("No audio recording for this race")
-            return None
-        if cap.get("t0_reconstructed"):
-            self.notify.emit("No audio for crossings recorded after a restart")
-            return None
-        elapsed = self._press_elapsed(cap)
-        if elapsed is None:
-            self.notify.emit("No audio recording for this race")
-            return None
-        try:
-            total_s = wav_duration_s(self._audio_path)
-        except Exception:
-            self.notify.emit("No audio recording for this race")
-            return None
-        bounds = clip_bounds(elapsed, 0.0, self._audio_offset,
-                             float(self._voice["play_before_s"]),
-                             float(self._voice["play_after_s"]),
-                             total_s)
-        if bounds is None:
-            self.notify.emit("Crossing is outside the recording")
-            return None
-        try:
-            pcm = read_clip(self._audio_path, *bounds)
-        except Exception:
-            self.notify.emit("No audio recording for this race")
-            return None
-        start_s, dur_s = bounds
-        press_in_clip = (elapsed - self._audio_offset) - start_s
-        mute_ms = float(self._voice["press_mute_ms"])
-        mute = None
-        if mute_ms > 0:
-            half = mute_ms / 2000.0
-            mute = (press_in_clip - half, press_in_clip + half)
-        pcm = process_clip(pcm, gain_db=float(self._voice["gain_db"]),
-                           highpass_hz=float(self._voice["highpass_hz"]), mute=mute)
-        self._clip = {"pcm": pcm, "dur_s": dur_s, "start_wav": start_s}
-        return self._clip
-
-    def _build_free_clip(self, start_wav: float) -> dict | None:
-        """Read and filter a clip starting at an arbitrary WAV time (a click).
-
-        A crossing press inside the window is muted like a clip's own press, so
-        clicking the red mark never replays the button click."""
-        if self._audio_path is None:
-            return None
-        try:
-            total_s = wav_duration_s(self._audio_path)
-        except Exception:
-            return None
-        start_s = max(0.0, min(start_wav, total_s))
-        dur_s = float(self._voice["play_before_s"]) + float(self._voice["play_after_s"])
-        end_s = min(total_s, start_s + dur_s)
-        if end_s <= start_s:
-            return None
-        try:
-            pcm = read_clip(self._audio_path, start_s, end_s - start_s)
-        except Exception:
-            return None
-        mute = None
-        mute_ms = float(self._voice["press_mute_ms"])
-        if mute_ms > 0:
-            inside = [p for p in (self._press_wav(c) for c in self._captures)
-                      if p is not None and start_s <= p <= end_s]
-            if inside:
-                half = mute_ms / 2000.0
-                at = min(inside, key=lambda p: abs(p - start_s)) - start_s
-                mute = (at - half, at + half)
-        pcm = process_clip(pcm, gain_db=float(self._voice["gain_db"]),
-                           highpass_hz=float(self._voice["highpass_hz"]), mute=mute)
-        self._clip = {"pcm": pcm, "dur_s": end_s - start_s, "start_wav": start_s}
-        return self._clip
-
-    def _play_from(self, offset_s: float) -> None:
-        """Play the cached clip from ``offset_s`` seconds into it."""
-        clip = self._clip
-        if clip is None:
-            return
-        # Clamp to the actual PCM, not just dur_s: read_clip rounds the frame
-        # count, so a click on the last pixel can land exactly on the end.
-        max_s = len(clip["pcm"]) / (2 * RATE)
-        offset_s = max(0.0, min(offset_s, max_s))
-        pcm = clip["pcm"]
-        if offset_s > 0.0:
-            pcm = pcm[round(offset_s * RATE) * 2:]
-        self.stop_playback()
-        if not pcm:
-            return
-        self._player = play_clip(pcm, device=str(self._voice["output"]))
-        if self._player is None:
-            self.notify.emit("aplay not available — install alsa-utils")
-            return
-        if self._span_start is not None:
-            span_s = (clip["start_wav"] - self._span_start) + offset_s
-            self.audio_view.set_play_start(max(0.0, span_s))
-        self._play_timer.start()
-
-    def _seek_audio(self, span_s: float) -> None:
-        """Waveform clicked: replay the recording from that point in the span."""
-        if not bool(self._voice["enabled"]):
-            return
-        if self._span_start is None:
-            return
-        wav_t = self._span_start + max(0.0, span_s)
-        clip = self._clip
-        if clip is not None and clip.get("start_wav") is not None:
-            rel = wav_t - clip["start_wav"]
-            if 0.0 <= rel <= clip["dur_s"]:
-                self._play_from(rel)
-                return
-        if self._build_free_clip(wav_t) is None:
-            self.stop_playback()
-            return
-        self._play_from(0.0)
-
-    def _poll_player(self) -> None:
-        """Surface a player that exited with an error (wrong device, card busy)."""
-        proc = self._player
-        if proc is None:
-            self._play_timer.stop()
-            return
-        if proc.poll() is None:
-            return
-        self._play_timer.stop()
-        self._player = None
-        self.audio_view.stop_playhead()
-        error = player_error(proc)
-        self._close_pipes(proc)
-        if error:
-            self.notify.emit(error)
-
-    @staticmethod
-    def _close_pipes(proc) -> None:
-        for pipe in (proc.stdin, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except (OSError, ValueError):
-                    pass
+        """Play the race audio around the selected crossing (``P``)."""
+        self.audio.play()
 
     def stop_playback(self) -> None:
-        """Stop any clip still playing and the playhead (review left, key pressed)."""
-        self._play_timer.stop()
-        self.audio_view.stop_playhead()
-        proc = self._player
-        self._player = None
-        if proc is None:
-            return
-        if proc.poll() is None:
-            proc.kill()
-        self._close_pipes(proc)
+        """Stop any clip still playing (review left, key pressed)."""
+        self.audio.stop()
 
     def _select_step(self, delta: int) -> None:
         """Move the selection from a bow field (↑/↓), landing in the new bow."""
-        if not self._captures:
-            return
-        idx = next((i for i, c in enumerate(self._captures)
-                    if c["sequence"] == self._selected_seq), 0)
-        seq = self._captures[(idx + delta) % len(self._captures)]["sequence"]
-        self._select(seq)
-        self.list.focus_bow(seq)
+        self._move_selection(delta)
+        if self._selected_seq is not None:
+            self.list.focus_bow(self._selected_seq)
 
     def _leave_field(self) -> None:
         """Esc inside a bow/time field: return the keyboard to the screen.
@@ -1141,28 +828,9 @@ class ReviewScreen(QWidget):
         cap = getattr(self, "_current_capture", None)
         if cap is None or f is None:
             return False
-        old_elapsed = cap["elapsed_s"]
-        path = self.controller.set_primary(cap["id"], f["id"])
-        if not path:
+        if not self.controller.set_primary(cap["id"], f["id"]):
             return False
-        fresh = self.controller.storage.capture(cap["id"])
-        if fresh is not None:
-            cap["elapsed_s"] = fresh["elapsed_s"]
-            cap["elapsed_source"] = fresh["elapsed_source"]
-        for c in self._captures:
-            if c["id"] == cap["id"]:
-                c["primary_image"] = path
-                c["primary_frame_id"] = f["id"]
-                c["elapsed_s"] = cap["elapsed_s"]
-                c["elapsed_source"] = cap["elapsed_source"]
-        if cap["elapsed_s"] != old_elapsed:
-            # A real time change can reorder the fastest-first list. When the
-            # time did not move (Tab re-affirming the same frame) skip the
-            # rebuild so an in-progress time edit in the field is not clobbered.
-            self.list.refresh_time(cap["sequence"], cap["elapsed_s"],
-                                   cap.get("elapsed_source"))
-            self.list.set_selected(cap["sequence"])
-        self.list.update_thumb(cap["sequence"], str(self.data_root / path))
+        self._refresh_capture(cap)
         self._show_frame(f["path"])
         return True
 
