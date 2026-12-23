@@ -373,6 +373,12 @@ class CalibrationDialog(QDialog):
         nav.addWidget(self.finish_btn)
         lay.addLayout(nav)
 
+        # Click-only, as everywhere else in the app: the trigger's SPACE/ENTER
+        # also arrives here as an ordinary key and must not press a button.
+        for btn in self.findChildren(QPushButton):
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setAutoDefault(False)
+
         # Size to the panel (1920x1080 internal laptop screens): never fixed, so
         # any page can scroll rather than push the dialog off-screen.
         avail = (self.screen().availableGeometry() if self.screen()

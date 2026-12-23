@@ -79,6 +79,12 @@ def keycode_names(codes) -> str:
     return ", ".join(names) if names else str(codes)
 
 
+# Application-wide shortcuts beat any focused window, so these would never reach
+# the calibration dialog or its full-screen stimulus (Esc = close/abort,
+# SPACE/Enter = the Qt-fallback press).
+_CALIBRATION_KEYS = {"Esc", "SPACE", "Return", "Enter"}
+
+
 class MainWindow(QMainWindow):
     # Emitted at the end of every ``_apply_state`` so ``main.py`` can tie the
     # trigger-device grab to state without the window knowing about evdev (§9).
@@ -342,6 +348,8 @@ class MainWindow(QMainWindow):
         keys = KEYMAP.get(state, [])
         active = {k.key for k in keys if k.shortcut}
         typable = {k.key for k in keys if k.shortcut and k.typable}
+        if self._cal_dialog is not None:
+            active -= _CALIBRATION_KEYS
         for key, shortcut in self._shortcuts.items():
             shortcut.setEnabled(key in active and not (typing and key in typable))
 
@@ -930,6 +938,7 @@ class MainWindow(QMainWindow):
         dlg.notify.connect(self._show_toast)
         self._cal_dialog = dlg
         self.press_hook = dlg.on_press
+        self._enable_shortcuts()
         # ``finished`` covers every close of the visible dialog, ``destroyed``
         # one that is closed while hidden for a full-screen run.
         dlg.finished.connect(lambda *_: self._calibration_closed(dlg))
@@ -942,6 +951,7 @@ class MainWindow(QMainWindow):
             return
         self._cal_dialog = None
         self.press_hook = None
+        self._enable_shortcuts()
 
     def _export(self) -> None:
         race_id = self.session.focused_race_id or self.controller.race_id
@@ -961,6 +971,14 @@ class MainWindow(QMainWindow):
 
     def _quit(self) -> None:
         self.close()
+
+    def closeEvent(self, event):  # noqa: N802
+        dlg = self._cal_dialog
+        if dlg is not None:
+            # Ends a full-screen run too: its parentless window would outlive us.
+            dlg.close()
+            self._calibration_closed(dlg)
+        super().closeEvent(event)
 
     def _focus_filter(self) -> None:
         if self._last_state in (AppState.READY, AppState.STREAM_DOWN,
