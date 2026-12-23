@@ -20,7 +20,8 @@ from string import Template
 from .. import __version__
 from ..buildinfo import build_stamp
 from ..storage import Storage
-from . import flag_word, format_elapsed, local_hms, row_value, utc_iso
+from . import (finish_order, flag_word, format_elapsed, local_hms,
+               published_elapsed, row_value, utc_iso)
 
 
 # --- HTML export ----------------------------------------------------------
@@ -763,9 +764,7 @@ def _card_html(capture, position: int, img_base: str = "",
                      row_value(capture, "debounce_suspect", 0))
     bow = capture["bow_number"] or ""
     notes = capture["notes"] or ""
-    elapsed = format_elapsed(capture["elapsed_s"])
-    if row_value(capture, "t0_reconstructed", 0):
-        elapsed = "~" + elapsed  # measured after a reconstructed resume (N4)
+    elapsed = published_elapsed(capture)
     elapsed_raw = "%.2f" % capture["elapsed_s"]
     source = row_value(capture, "elapsed_source", "press") or "press"
     seq = "#%03d" % position
@@ -819,7 +818,7 @@ def _race_html(race, captures, img_base: str = "", excel_id: int | None = None,
                 "restart — elapsed times for this race are approximate.</div>")
     search = " ".join(str(v) for v in (race["race_no"] or "", race["heat_no"] or "",
                                        race["name"] or "", label) if v)
-    ordered = sorted(captures, key=lambda c: (c["elapsed_s"], c["sequence"]))
+    ordered = finish_order(captures)
     body = ("".join(_card_html(c, pos, img_base, deferred_photos=deferred_photos)
                     for pos, c in enumerate(ordered, start=1))
             if ordered else

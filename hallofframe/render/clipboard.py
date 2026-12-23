@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 
 from ..storage import Storage
-from . import format_elapsed, local_hms, row_value
+from . import finish_order, format_elapsed, local_hms, row_value
 
 
 def clipboard_data(storage: Storage, race_id: int,
@@ -41,11 +41,10 @@ def clipboard_data(storage: Storage, race_id: int,
             header,
         ]
     captures = storage.captures_for_race(race_id, include_deleted=False)
-    captures = sorted(captures, key=lambda c: c["elapsed_s"])
-    for pos, c in enumerate(captures, start=1):
+    for pos, c in enumerate(finish_order(captures), start=1):
         rows.append([
             str(pos),
-            format_elapsed(c["elapsed_s"]),
+            format_elapsed(c["elapsed_s"]),  # no "~" mark here: pending decision
             row_value(c, "elapsed_source", "press"),
             c["bow_number"] or "",
             c["notes"] or "",

@@ -296,7 +296,6 @@ def build_race_page(storage: Storage, race_id: int) -> str | None:
     if race is None:
         return None
     captures = storage.captures_for_race(race_id, include_deleted=False)
-    captures = sorted(captures, key=lambda c: c["elapsed_s"])
     body = _race_html(race, captures, img_base="/img/", excel_id=race_id,
                       deferred_photos=True)
     event = storage.event_name or ""

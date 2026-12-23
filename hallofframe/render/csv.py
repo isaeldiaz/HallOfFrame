@@ -5,7 +5,8 @@ import csv
 from pathlib import Path
 
 from ..storage import Storage
-from . import format_elapsed, local_hms, row_value, utc_iso
+from . import (finish_order, local_hms, published_elapsed, row_value,
+               utc_iso)
 from .html import _all_race_blocks
 
 
@@ -23,6 +24,21 @@ def _safe(value) -> str:
     return "'" + text if text[:1] in ("=", "+", "-", "@") else text
 
 
+def _crossing_cells(position: int, c) -> list:
+    """The per-crossing cells both CSV files share, ``position`` to ``notes``."""
+    return [
+        position,
+        c["bow_number"] or "",
+        f"{c['elapsed_s']:.2f}",
+        published_elapsed(c),
+        row_value(c, "elapsed_source", "press"),
+        utc_iso(c["t_press_wall"]),
+        c["primary_image"] or "",
+        c["image_flag"] or "",
+        c["notes"] or "",
+    ]
+
+
 def _data_rows(storage: Storage, race_id: int):
     """Yield the exported table as a header row followed by data rows. Each
     data row is prefixed with the race's three identifying fields."""
@@ -32,26 +48,8 @@ def _data_rows(storage: Storage, race_id: int):
     name = (race["name"] or "") if race else ""
     yield list(_COLUMNS)
     captures = storage.captures_for_race(race_id, include_deleted=False)
-    captures = sorted(captures, key=lambda c: (c["elapsed_s"], c["sequence"]))
-    for position, c in enumerate(captures, start=1):
-        # A "~" marks an elapsed time measured after a reconstructed resume (N4).
-        elapsed = format_elapsed(c["elapsed_s"])
-        if c["t0_reconstructed"]:
-            elapsed = "~" + elapsed
-        yield [
-            race_no,
-            heat_no,
-            name,
-            position,
-            c["bow_number"] or "",
-            f"{c['elapsed_s']:.2f}",
-            elapsed,
-            row_value(c, "elapsed_source", "press"),
-            utc_iso(c["t_press_wall"]),
-            c["primary_image"] or "",
-            c["image_flag"] or "",
-            c["notes"] or "",
-        ]
+    for position, c in enumerate(finish_order(captures), start=1):
+        yield [race_no, heat_no, name, *_crossing_cells(position, c)]
 
 
 def export_csv(storage: Storage, race_id: int, out_path: str | Path) -> Path:
@@ -95,21 +93,7 @@ def export_all_csv(storage: Storage, out_path: str | Path) -> Path:
                                  for cell in base + [""] * (len(_ALL_COLUMNS)
                                                             - len(base))])
                 continue
-            for position, c in enumerate(
-                    sorted(captures,
-                           key=lambda c: (c["elapsed_s"], c["sequence"])), start=1):
-                elapsed = format_elapsed(c["elapsed_s"])
-                if c["t0_reconstructed"]:
-                    elapsed = "~" + elapsed
-                writer.writerow([_safe(cell) for cell in base + [
-                    position,
-                    c["bow_number"] or "",
-                    f"{c['elapsed_s']:.2f}",
-                    elapsed,
-                    row_value(c, "elapsed_source", "press"),
-                    utc_iso(c["t_press_wall"]),
-                    c["primary_image"] or "",
-                    c["image_flag"] or "",
-                    c["notes"] or "",
-                ]])
+            for position, c in enumerate(finish_order(captures), start=1):
+                writer.writerow([_safe(cell) for cell in
+                                 base + _crossing_cells(position, c)])
     return out_path

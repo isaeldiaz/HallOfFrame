@@ -22,6 +22,18 @@ def format_elapsed(elapsed_s: float) -> str:
     return f"{minutes}:{seconds:02d}.{centis:02d}"
 
 
+def published_elapsed(capture) -> str:
+    """:func:`format_elapsed` of a capture row, prefixed ``~`` when it was
+    measured after a reconstructed resume (N4)."""
+    mark = "~" if row_value(capture, "t0_reconstructed", 0) else ""
+    return mark + format_elapsed(capture["elapsed_s"])
+
+
+def finish_order(captures) -> list:
+    """Captures fastest first; equal times keep press order."""
+    return sorted(captures, key=lambda c: (c["elapsed_s"], c["sequence"]))
+
+
 def parse_elapsed(text: str) -> float | None:
     """Parse an elapsed-time string (the inverse of :func:`format_elapsed`).
 
