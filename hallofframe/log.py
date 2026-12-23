@@ -26,8 +26,8 @@ class JsonlFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload = {
-            "t_wall": round(_NOW(), 6),
-            "t_mono": round(_MONO(), 6),
+            "t_wall": round(record.t_wall, 6),
+            "t_mono": round(record.t_mono, 6),
             "level": record.levelname.lower(),
             "component": getattr(record, "component", None),
             "event": getattr(record, "event", record.getMessage()),
@@ -69,7 +69,11 @@ class HallOfFrameLogger:
             h.close()
 
     def emit(self, component: str, event: str, level: int = logging.INFO, **fields) -> None:
+        # Clocks are read here, on the caller's thread: the listener formats the
+        # record later, by however long the disk stalls.
         self.logger.log(level, event, extra={
+            "t_wall": _NOW(),
+            "t_mono": _MONO(),
             "component": component,
             "event": event,
             "event_fields": fields,
