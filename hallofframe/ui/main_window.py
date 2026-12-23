@@ -964,9 +964,17 @@ class MainWindow(QMainWindow):
         self._show_toast("Copied to clipboard — paste into Excel.")
 
     def _export_html(self) -> None:
+        # Renders the whole database on the GUI thread: never mid-race.
+        if self.session.phase in (Phase.ARMED, Phase.RECORDING):
+            self._show_toast("Can't export while armed or recording.")
+            return
         stamp = time.strftime("%Y%m%d-%H%M")
         out = self.config.data_root / f"export_{stamp}.html"
-        export_all_html(self.controller.storage, out)
+        try:
+            export_all_html(self.controller.storage, out)
+        except OSError as exc:
+            self._show_toast(f"Export failed: {exc}")
+            return
         self._show_toast(f"Saved full database to {out}")
 
     def _quit(self) -> None:
