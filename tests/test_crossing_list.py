@@ -6,6 +6,8 @@ screen, with no parameter to change it. These tests pin that down plus the
 """
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
 pytest.importorskip("PySide6")   # qt suite skips cleanly when PySide6 is absent
@@ -14,7 +16,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QLineEdit
 
-from hallofframe.ui.crossing_list import CrossingList
+from hallofframe.ui.crossing_list import CrossingList, _Row
 
 pytestmark = pytest.mark.qt
 
@@ -59,6 +61,59 @@ def test_refresh_time_reorders_fastest_first(qapp):
     assert _display_order(lst) == [1, 2, 3]
     lst.refresh_time(1, 99.0)  # crossing 1 is now the slowest
     assert _display_order(lst) == [2, 3, 1]
+    lst.deleteLater()
+
+
+def test_set_rows_replaces_all_rows_with_one_layout_rebuild(qapp):
+    lst = CrossingList(editable=True)
+    lst.add(_data(9, 1.0))
+    with mock.patch.object(lst, "_rebuild", wraps=lst._rebuild) as rebuild:
+        lst.set_rows([_data(1, 30.0), _data(2, 10.0), _data(3, 20.0)])
+    assert rebuild.call_count == 1
+    assert _display_order(lst) == lst.sequences() == [2, 3, 1]
+    assert lst.count() == 3
+    lst.deleteLater()
+
+
+def test_reordering_never_reparents_rows_or_disturbs_typing(qapp):
+    # Reparenting restyles the row (quadratic over a race) and drops the focus.
+    lst = CrossingList(editable=True)
+    lst.set_rows([_data(1, 10.0), _data(2, 20.0)])
+    lst.show()
+    lst.activateWindow()
+    bow = lst._rows[1].bow_edit
+    bow.setFocus()
+    qapp.processEvents()
+    assert qapp.focusWidget() is bow
+    bow.setText("4")
+    commits = []
+    lst.bow_edited.connect(lambda *a: commits.append(a))
+    with mock.patch.object(_Row, "setParent") as reparent:
+        lst.add(_data(3, 5.0))
+        lst.refresh_time(2, 1.0)
+        qapp.processEvents()
+    reparent.assert_not_called()
+    assert _display_order(lst) == [2, 3, 1]
+    assert qapp.focusWidget() is bow
+    assert bow.text() == "4"
+    assert commits == []
+    lst.close()
+    lst.deleteLater()
+
+
+def test_time_changed_under_the_focused_field_is_selected(qapp):
+    # Stepping a frame from the time field rewrites it; typing then replaces it.
+    lst = CrossingList(editable=True)
+    lst.set_rows([_data(1, 10.0), _data(2, 20.0)])
+    lst.show()
+    lst.activateWindow()
+    field = lst._rows[1].time_edit
+    field.setFocus()
+    qapp.processEvents()
+    lst.refresh_time(1, 30.0)
+    assert qapp.focusWidget() is field
+    assert field.selectedText() == "0:30.00"
+    lst.close()
     lst.deleteLater()
 
 

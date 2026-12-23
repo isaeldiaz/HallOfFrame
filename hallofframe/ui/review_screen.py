@@ -399,19 +399,17 @@ class ReviewScreen(QWidget):
                                  else "no recording for this race")
         self.start_edit.setText(
             local_hms(self._t0_wall) if self._t0_wall is not None else "")
-        self.list.clear()
-        for c in self._captures:
-            self.list.add({
-                "sequence": c["sequence"],
-                "elapsed_s": c["elapsed_s"],
-                "elapsed_source": c["elapsed_source"],
-                "image_path": str(self.data_root / c["primary_image"])
-                              if c["primary_image"] else None,
-                "image_flag": c["image_flag"],
-                "suspect": bool(c["debounce_suspect"]),
-                "bow": c["bow_number"] or "",
-                "deleted": bool(c["deleted"]),
-            })
+        self.list.set_rows([{
+            "sequence": c["sequence"],
+            "elapsed_s": c["elapsed_s"],
+            "elapsed_source": c["elapsed_source"],
+            "image_path": str(self.data_root / c["primary_image"])
+                          if c["primary_image"] else None,
+            "image_flag": c["image_flag"],
+            "suspect": bool(c["debounce_suspect"]),
+            "bow": c["bow_number"] or "",
+            "deleted": bool(c["deleted"]),
+        } for c in self._captures])
         self._load_waveform()
         if self._captures:
             # Select the first live crossing; fall back to the first row when

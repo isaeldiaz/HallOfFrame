@@ -16,9 +16,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QPixmap
-from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect,
-                               QHBoxLayout, QLabel, QLineEdit, QScrollArea,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout,
+                               QLabel, QLineEdit, QScrollArea, QVBoxLayout,
+                               QWidget)
 
 from ..render import flag_word as flag_text, format_elapsed
 from . import styles
@@ -386,7 +386,19 @@ class CrossingList(QWidget):
         lay.addWidget(scroll, 1)
 
     # --- public API -------------------------------------------------------
+    def set_rows(self, rows: list[dict]) -> None:
+        """Replace every row, laying the list out once."""
+        self._rows.clear()
+        self._edits.clear()
+        for data in rows:
+            self._make_row(data)
+        self._rebuild()
+
     def add(self, data: dict) -> None:
+        self._make_row(data)
+        self._rebuild()
+
+    def _make_row(self, data: dict) -> None:
         if self._editable:
             row = _Row(data, EDIT_THUMB_W, EDIT_THUMB_H, True)
             row.bow_edited.connect(self.bow_edited)
@@ -405,7 +417,6 @@ class CrossingList(QWidget):
         else:
             row = _Row(data, THUMB_W, THUMB_H, False, show_bow=self._show_bow)
         self._rows[data["sequence"]] = row
-        self._rebuild()
 
     def update_thumb(self, sequence: int, path: str | None) -> None:
         """Populate a row's thumbnail once the deferred image is selected."""
@@ -493,36 +504,19 @@ class CrossingList(QWidget):
         """Reset a row's time field to the stored value (after commit/revert).
 
         A corrected time can change the crossing's rank, so re-sort so the list
-        stays fastest-first (spec §7.3); focus in the edited field is preserved
-        across the rebuild. *source* (when given) also refreshes the ·p/·m marker
-        and its tooltip."""
+        stays fastest-first (spec §7.3). *source* (when given) also refreshes the
+        ·p/·m marker and its tooltip."""
         row = self._rows.get(sequence)
         if row is None:
             return
-        # _rebuild() reparents every row, which drops the keyboard focus. Keep
-        # whatever widget currently has it (e.g. the next crossing's bow field
-        # after Enter/Tab advanced, or the edited field) so a time edit does not
-        # silently dump the operator's typing into the START field.
-        focus_widget = QApplication.focusWidget()
-        focus_edit = None
-        if focus_widget is None and self._editable:
-            for name in ("time_edit", "bow_edit"):
-                edit = getattr(row, name, None)
-                if edit is not None and edit.hasFocus():
-                    focus_edit = edit
-                    break
         row.elapsed_s = elapsed_s
         if source is not None:
             row.set_source(source)
         if self._editable and hasattr(row, "time_edit"):
             row.time_edit.setText(format_elapsed(elapsed_s))
+            if row.time_edit.hasFocus():
+                row.time_edit.selectAll()  # as on focus: typing replaces it
         self._rebuild()
-        restore = focus_widget if focus_widget is not None else focus_edit
-        if restore is not None:
-            try:
-                restore.setFocus()
-            except RuntimeError:
-                pass  # the widget was destroyed by the rebuild
 
     # --- internals --------------------------------------------------------
     def _rebuild(self) -> None:
@@ -531,9 +525,9 @@ class CrossingList(QWidget):
             w = item.widget()
             if w is None:
                 continue
-            if self._own(w):
-                w.setParent(None)
-            else:
+            # Our own rows stay children of the host: reparenting restyles the
+            # whole row (very slow in a long list) and drops keyboard focus.
+            if self._rows.get(w.sequence) is not w:
                 w.deleteLater()
         # Fastest first; ties (a clone shares its parent's time) fall back to the
         # database sequence so the order — and therefore the position number — is
@@ -547,9 +541,7 @@ class CrossingList(QWidget):
             self._v.addWidget(row)
         self._v.addStretch(1)
 
-    def _own(self, w: QWidget) -> bool:
-        """True if the widget is one of our persistent rows."""
-        return any(w is row for row in self._rows.values())
+
 
     def _input_style(self, selected: bool) -> str:
         border = styles.BLUE if selected else styles.PANEL_BORDER
