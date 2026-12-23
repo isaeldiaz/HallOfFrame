@@ -169,7 +169,7 @@ class MJPEGReader(threading.Thread):
         self.on_frame = on_frame
         self.auth = auth
         self.require_content_length = require_content_length
-        self._stop = stop_event if stop_event is not None else threading.Event()
+        self._stop_event = stop_event if stop_event is not None else threading.Event()
         self.seq = 0  # instance state, never reset across reconnects (§6.2)
         self._fps_times: list[float] = []
         self._fps_lock = threading.Lock()
@@ -196,7 +196,7 @@ class MJPEGReader(threading.Thread):
         return sum(vals) / len(vals) if vals else 0.0
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
     @property
     def fps(self) -> float:
@@ -232,7 +232,7 @@ class MJPEGReader(threading.Thread):
         if requests is None:
             raise RuntimeError("requests is required for MJPEGReader")
         backoff = 0.5
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             try:
                 with requests.get(self.url, auth=self.auth, stream=True,
                                   timeout=(5, 10)) as r:
@@ -241,7 +241,7 @@ class MJPEGReader(threading.Thread):
                     buf = bytearray()
                     raw = r.raw
                     backoff = 0.5
-                    while not self._stop.is_set():
+                    while not self._stop_event.is_set():
                         _t = time.monotonic()
                         chunk = raw.read(CHUNK)
                         blocked_ms = (time.monotonic() - _t) * 1000.0
@@ -257,7 +257,7 @@ class MJPEGReader(threading.Thread):
                 # Every exception reaches the backoff, including those raised
                 # while reading response headers (§6.2 step 8).
                 self.reconnect_count += 1
-            if not self._stop.is_set():
+            if not self._stop_event.is_set():
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 2.0)
 

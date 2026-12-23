@@ -70,7 +70,7 @@ class TriggerListener(threading.Thread):
         self.clock_monotonic = clock_monotonic
         self.grab_requested = grab
         self._is_grabbed = False
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._device = None
         self._last_trigger_mono: float = 0.0
         self.debounce_suspect_count = 0
@@ -114,7 +114,7 @@ class TriggerListener(threading.Thread):
                     "window manager) already holds it exclusive")
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
         if self._is_grabbed and self._device is not None:
             try:
                 self._device.ungrab()
@@ -202,10 +202,10 @@ class TriggerListener(threading.Thread):
         if self._device is None:
             return
 
-        if not self._stop.is_set():
+        if not self._stop_event.is_set():
             try:
                 for event in self._device.read_loop():
-                    if self._stop.is_set():
+                    if self._stop_event.is_set():
                         break
                     if event.type != evdev.ecodes.EV_KEY:
                         continue

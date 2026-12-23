@@ -1,8 +1,21 @@
 """Unit tests for the Appendix C MJPEG parse loop (spec §6.2)."""
+import threading
 import unittest
 
-from hallofframe.mjpeg import (StreamError, feed, find_headers_end, jpeg_end,
-                                 parse_boundary)
+from hallofframe.mjpeg import (MJPEGReader, StreamError, feed, find_headers_end,
+                                 jpeg_end, parse_boundary)
+
+
+class TestReaderThread(unittest.TestCase):
+    def test_does_not_shadow_thread_stop(self):
+        # threading.Thread owns ``_stop`` up to Python 3.12; an Event there
+        # breaks join()/is_alive() once the thread has finished.
+        reader = MJPEGReader("http://127.0.0.1:1/", lambda f: None)
+        self.assertNotIsInstance(getattr(reader, "_stop", None), threading.Event)
+        reader.stop()  # already stopped: run() returns without connecting
+        reader.start()
+        reader.join(5.0)
+        self.assertFalse(reader.is_alive())
 
 
 class TestParseBoundary(unittest.TestCase):

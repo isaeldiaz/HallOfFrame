@@ -6,7 +6,10 @@ semantics are exercised directly: the timestamp passed in is used verbatim.
 """
 from __future__ import annotations
 
+import sys
+import threading
 import time
+import types
 
 import pytest
 
@@ -28,6 +31,56 @@ def make_listener(debounce_ms: float = 20.0,
                 _l.calls.append((ts, c, suspect))
         )
     return listener
+
+
+class _LoopDevice:
+    """An opened evdev device: yields *events*, then fails like an unplug."""
+
+    fd = 0
+
+    def __init__(self, events=(), error=None):
+        self._events = list(events)
+        self._error = error
+
+    def read_loop(self):
+        yield from self._events
+        if self._error is not None:
+            raise self._error
+
+    def grab(self):
+        pass
+
+    def ungrab(self):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def open_listener(monkeypatch):
+    """Factory: a real TriggerListener on a stub evdev device (no hardware)."""
+    def _open(device, handlers=None, **kw):
+        monkeypatch.setitem(sys.modules, "evdev", types.SimpleNamespace(
+            InputDevice=lambda path: device,
+            UInputError=type("UInputError", (Exception,), {}),
+            ecodes=types.SimpleNamespace(EV_KEY=1)))
+        monkeypatch.setattr(TriggerListener, "_verify_clock_domain",
+                            lambda self: None)
+        return TriggerListener("/dev/input/event7", handlers or {},
+                               clock_monotonic=False, **kw)
+    return _open
+
+
+def test_does_not_shadow_thread_stop(open_listener):
+    # threading.Thread owns ``_stop`` up to Python 3.12; an Event there breaks
+    # join()/is_alive() once the thread has finished.
+    listener = open_listener(_LoopDevice())
+    assert not isinstance(getattr(listener, "_stop", None), threading.Event)
+    listener.start()
+    listener.join(5.0)
+    assert not listener.is_alive()
+    listener.stop()
 
 
 def test_key_up_is_ignored():
@@ -109,9 +162,6 @@ def test_timestamp_is_used_verbatim():
     assert listener.calls == [(12345.678, 57, False)]
     assert listener._last_trigger_mono == 12345.678
 
-
-import sys
-import types
 
 from hallofframe.trigger import device_identity, is_internal_keyboard
 
