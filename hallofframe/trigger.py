@@ -77,7 +77,6 @@ class TriggerListener(threading.Thread):
         self._device = None
         self._last_trigger_mono: float = 0.0
         self.debounce_suspect_count = 0
-        self.permission_error = False
 
         try:
             import evdev
@@ -90,7 +89,6 @@ class TriggerListener(threading.Thread):
         try:
             self._device = evdev.InputDevice(self.device_path)
         except PermissionError:
-            self.permission_error = True
             raise TriggerError(
                 f"permission denied reading {self.device_path}; "
                 "join the 'input' group and log out/in (§6.4)")

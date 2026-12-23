@@ -7,7 +7,6 @@ writer thread, never on the trigger path (§6.5). Deletion is soft
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 import threading
 from pathlib import Path

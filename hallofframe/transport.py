@@ -7,7 +7,6 @@ idle restarts are capped.
 """
 from __future__ import annotations
 
-import shlex
 import socket
 import subprocess
 import threading

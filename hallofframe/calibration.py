@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import write_atomic
-from .framebuffer import FrameBuffer
 from .mjpeg import Frame
 
 N_SAMPLES = 20
@@ -147,31 +146,6 @@ def readable_value(value: str, max_half_width_ms: float = 100.0) -> float | None
     if half > max_half_width_ms:
         return None
     return midpoint
-
-
-def capture_calibration_frames(buffer: FrameBuffer, count: int = N_SAMPLES
-                               ) -> list[Frame]:
-    """Capture *count* frames from the buffer, recording each frame's t_recv.
-    Returns frames in arrival order (newest last)."""
-    t0 = time.monotonic()
-    frames = []
-    seen = set()
-    # Snapshot new frames for a brief window so we get *count* distinct ones.
-    deadline = t0 + 5.0
-    while time.monotonic() < deadline and len(frames) < count:
-        span = buffer.span()
-        if span is None:
-            time.sleep(0.05)
-            continue
-        snapshot = buffer.recent(buffer.maxlen)
-        for f in snapshot:
-            if id(f) not in seen:
-                seen.add(id(f))
-                frames.append(f)
-                if len(frames) >= count:
-                    break
-        time.sleep(0.02)
-    return frames
 
 
 def compute_latency(frames: list[Frame], counter_values_ms: list[float]) -> dict:
