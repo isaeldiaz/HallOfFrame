@@ -5,6 +5,7 @@ import copy
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,6 +120,54 @@ def controller(config, storage, buffer):
     ctl = CaptureController(config(), storage, buffer)
     yield ctl
     ctl.stop()
+
+
+@pytest.fixture
+def main_window_env(config, storage, buffer, qapp):
+    """Factory for a MainWindow wired to the shared storage and buffer.
+
+    ``main_window_env(show=True, trigger={"device_path": ""})`` returns a
+    namespace with ``app, config, storage, buffer, controller, win``. Keyword
+    sections are config overrides. ``prepare(env)`` runs before the window is
+    built, for tests that need a race or a controller state in place first;
+    ``alive=True`` fakes a healthy stream. Teardown is owned here.
+    """
+    from PySide6.QtCore import QEvent
+
+    from hallofframe.ui.main_window import MainWindow
+
+    built = []
+
+    def _make(*, show: bool = False, alive: bool = False, prepare=None,
+              **overrides) -> SimpleNamespace:
+        cfg = config(**overrides)
+        if alive:
+            buffer.health = lambda: (True, 30.0, 0.1)
+        env = SimpleNamespace(app=qapp, config=cfg, storage=storage,
+                              buffer=buffer, win=None,
+                              controller=CaptureController(cfg, storage, buffer))
+        built.append(env)
+        if prepare is not None:
+            prepare(env)
+        env.win = MainWindow(cfg, env.controller, buffer)
+        if show:
+            env.win.show()
+            qapp.processEvents()
+        return env
+
+    yield _make
+    for env in reversed(built):
+        # The 500 ms status timer polls disk usage under data_root; stop it
+        # before the temp dir goes away.
+        if env.win is not None:
+            env.win.status_timer.stop()
+        env.controller.stop()
+        if env.win is not None:
+            env.win.close()
+            # Destroy it now: a leftover window's application-wide shortcuts
+            # would make the next test's key events ambiguous.
+            env.win.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 # --- Phase 0, step 0.3: golden-file support -------------------------------

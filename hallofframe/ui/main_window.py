@@ -79,22 +79,30 @@ def keycode_names(codes) -> str:
     return ", ".join(names) if names else str(codes)
 
 
+# Application-wide shortcuts beat any focused window, so these would never reach
+# the calibration dialog or its full-screen stimulus (Esc = close/abort,
+# SPACE/Enter = the Qt-fallback press).
+_CALIBRATION_KEYS = {"Esc", "SPACE", "Return", "Enter"}
+
+
 class MainWindow(QMainWindow):
     # Emitted at the end of every ``_apply_state`` so ``main.py`` can tie the
     # trigger-device grab to state without the window knowing about evdev (§9).
     state_changed = Signal(object)
 
     def __init__(self, config, controller: CaptureController,
-                 buffer: FrameBuffer, trigger=None, logger=None):
+                 buffer: FrameBuffer, logger=None):
         super().__init__()
         self.config = config
         self.controller = controller
         self.buffer = buffer
-        self.trigger = trigger
         # True once main.py has built an evdev trigger: the Qt start/crossing
         # caps and shortcuts are then disabled so a click or keypress can never
         # supply a Qt-loop timestamp in place of the kernel one (§5.3, §6.4).
-        self.evdev_active = False
+        self._evdev_active = False
+        # Why the evdev timing device died, or None. Set by on_trigger_lost.
+        self.trigger_lost: str | None = None
+        self._trigger_banner: Banner | None = None
         # True once main.py has built a separate (ungrabbed) end-device
         # listener: that keyboard's F12 then arrives through evdev, so the Qt
         # F12 shortcut must stand down or every race ends twice.
@@ -102,6 +110,7 @@ class MainWindow(QMainWindow):
         # Set while the calibration dialog is open: evdev presses go to it
         # instead of start/crossing.
         self.press_hook = None
+        self._cal_dialog: CalibrationDialog | None = None
         self._logger = logger
 
         self.setWindowTitle("HallOfFrame — Finish-Line Timer")
@@ -157,8 +166,6 @@ class MainWindow(QMainWindow):
         self.about = AboutOverlay(self.config, root)
 
         # --- timers ---
-        self.clock_timer = QTimer(self)
-        self.clock_timer.timeout.connect(self._tick_clock)
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self._update_status)
         self.status_timer.start(500)
@@ -171,7 +178,6 @@ class MainWindow(QMainWindow):
         self._cal_ok = True
         self._cal_detail = ""
         self._cal_check_at = 0.0
-        self._last_capture: int | None = None
         self._last_state = None
         self._advance_race_default = False
         self._resume_banner: Banner | None = None
@@ -202,6 +208,16 @@ class MainWindow(QMainWindow):
         self._install_keymap()
         self._apply_state(self._derive())
         self._update_status()
+
+    @property
+    def evdev_active(self) -> bool:
+        return self._evdev_active
+
+    @evdev_active.setter
+    def evdev_active(self, active: bool) -> None:
+        # main.py assigns this after the Ready screen has rendered its checks.
+        self._evdev_active = active
+        self.ready.set_checks(self._pre_race_checks())
 
     # ------------------------------------------------------------------ wiring
     def _connect_controller(self) -> None:
@@ -277,7 +293,6 @@ class MainWindow(QMainWindow):
 
     def _set_trigger_label(self) -> None:
         trig = self.config.section("trigger")
-        start = keycode_names(trig["start_keycodes"])
         end = keycode_names(trig["end_keycodes"])
         device = trig["device_path"] or "Qt fallback"
         if self._single_key_mode():
@@ -328,6 +343,8 @@ class MainWindow(QMainWindow):
         keys = KEYMAP.get(state, [])
         active = {k.key for k in keys if k.shortcut}
         typable = {k.key for k in keys if k.shortcut and k.typable}
+        if self._cal_dialog is not None:
+            active -= _CALIBRATION_KEYS
         for key, shortcut in self._shortcuts.items():
             shortcut.setEnabled(key in active and not (typing and key in typable))
 
@@ -337,7 +354,9 @@ class MainWindow(QMainWindow):
         for k in KEYMAP.get(state, []):
             if not k.show or not self._feature_on(k.feature):
                 continue
-            callback = None if k.action == "_noop" else getattr(self, k.action)
+            # A click on the F12 cap has no evdev twin, so it always works.
+            action = "_end_clicked" if k.action == "_end_key" else k.action
+            callback = None if action == "_noop" else getattr(self, action)
             kb.add(k.key, k.label, k.hot, callback)
         note = self._note_for(state)
         if note:
@@ -368,22 +387,32 @@ class MainWindow(QMainWindow):
         self.controller.undo_last()
 
     def _end_key(self) -> None:
-        if self.end_evdev_active:
+        # With the trigger lost the end listener may be gone too: accept Qt's
+        # F12 as well. If both arrive, the second only toasts "end ignored".
+        if self.end_evdev_active and self.trigger_lost is None:
             return
+        self._end_clicked()
+
+    def _end_clicked(self) -> None:
         self.on_evdev_end(time.monotonic(), 88)
 
+    def _qt_timing_blocked(self) -> bool:
+        """A Qt timestamp must never stand in for a kernel one (§5.3), and
+        losing the trigger device does not bring the Qt fallback back."""
+        return self.evdev_active or self.trigger_lost is not None
+
     def _armed_start_clicked(self) -> None:
-        if self.evdev_active:
+        if self._qt_timing_blocked():
             return  # use the trigger device; Qt must not supply the timestamp
         self.on_evdev_start(time.monotonic())
 
     def _start_key(self) -> None:
-        if self.evdev_active:
+        if self._qt_timing_blocked():
             return
         self.on_evdev_start(time.monotonic())
 
     def _crossing_key(self) -> None:
-        if self.evdev_active:
+        if self._qt_timing_blocked():
             return
         self.controller.record_crossing(time.monotonic())
 
@@ -399,7 +428,6 @@ class MainWindow(QMainWindow):
 
     def _update_health(self) -> None:
         _, fps, _ = self.buffer.health()
-        fps = self.trigger.fps if (self.trigger and fps <= 0) else fps
         free = shutil.disk_usage(self.config.data_root).free / 1e9
         self.band.set_health(self._health_labels())
         self.band.set_health_value("Stream", f"{fps:.1f} fps",
@@ -489,14 +517,12 @@ class MainWindow(QMainWindow):
         if page is not None and self.center.currentWidget() is not page:
             self.center.setCurrentWidget(page)
 
-        # clock timer only during recording
+        # the race screen runs its own clock timer between begin() and end()
         if state == AppState.RECORDING:
             self.recording.begin(self.controller.t0)
-            self.clock_timer.start(50)
             self.recording.focus_scratchpad()
         else:
             self.recording.end()
-            self.clock_timer.stop()
             # Drop any number typed but never committed so it cannot leak into
             # the next race's first crossing.
             if self.scratchpad is not None:
@@ -521,18 +547,31 @@ class MainWindow(QMainWindow):
         grabbed = "trigger device grabbed" if trig["grab_device"] else "grab disabled"
         return f"{grabbed} · {dev}"
 
+    def _trigger_check(self) -> dict:
+        device = self.config.section("trigger")["device_path"]
+        if self.trigger_lost is not None:
+            return {"mark": "✗", "label": "Trigger device",
+                    "detail": "LOST · reconnect, restart the app",
+                    "accent": styles.RED}
+        if self.evdev_active:
+            return {"mark": "✓", "label": "Trigger device",
+                    "detail": device or "—", "accent": styles.GREEN}
+        # No path here: a by-id name plus this text overflows the fixed column.
+        why = "device not opened" if device else "no device set"
+        return {"mark": "!", "label": "Trigger device",
+                "detail": f"{why} · Qt keys, degraded timing",
+                "accent": styles.AMBER}
+
     def _pre_race_checks(self) -> list[dict]:
         alive, fps, _ = self.buffer.health()
-        trig = self.config.section("trigger")
         disk = shutil.disk_usage(self.config.data_root).free / 1e9
         checks = [
-            {"mark": "✓", "label": "MJPEG stream", "detail": f"{fps:.1f} fps",
+            {"mark": "✓" if alive else "✗", "label": "MJPEG stream",
+             "detail": f"{fps:.1f} fps",
              "accent": styles.GREEN if alive else styles.RED},
             {"mark": "✓", "label": "Calibration Δ",
              "detail": self._cal_detail or "ok", "accent": styles.GREEN},
-            {"mark": "✓", "label": "Trigger device",
-             "detail": (trig["device_path"] or "Qt fallback") or "—",
-             "accent": styles.GREEN},
+            self._trigger_check(),
             {"mark": "✓", "label": "Disk headroom", "detail": f"{int(disk)} GB free",
              "accent": styles.GREEN},
         ]
@@ -548,10 +587,6 @@ class MainWindow(QMainWindow):
         if self.config.section("timing")["viewing_mode"] != "screen":
             return None
         return self._cal_latency_ms() / 1000.0 if self._cal_latency_ms() else None
-
-    def _tick_clock(self) -> None:
-        if self.controller.running and self.controller.t0 is not None:
-            self.recording.set_clock(time.monotonic() - self.controller.t0)
 
     # -------------------------------------------------------------------- events
     def _scratch_arm_block(self) -> str | None:
@@ -580,8 +615,18 @@ class MainWindow(QMainWindow):
                     "[trigger] device_path is the laptop keyboard (§13.3).")
         return None
 
+    def _calibration_blocks(self) -> bool:
+        """Toast and return True while the calibration dialog is open: it takes
+        the trigger presses and can cover the whole screen mid-race."""
+        if self._cal_dialog is None:
+            return False
+        self._show_toast("Close the calibration window first.")
+        return True
+
     def _arm_start(self) -> None:
         if self.session.phase is Phase.ARMED:
+            return
+        if self._calibration_blocks():
             return
         if self._advance_race_default and self.session.phase in (Phase.IDLE,
                                                                  Phase.RACE_OVER):
@@ -643,7 +688,6 @@ class MainWindow(QMainWindow):
             return
         if self.controller.running:
             self.session.race_started(self.controller.race_id)
-            self._last_capture = None
             self.recording.clear_captures()
             # A new race supersedes the startup "un-ended race" offer.
             self._clear_resume_banner()
@@ -719,7 +763,6 @@ class MainWindow(QMainWindow):
             "image_flag": cap.image_flag,
             "suspect": cap.debounce_suspect,
         })
-        self._last_capture = cap.sequence
 
     def on_image_ready(self, sequence: int, path: str) -> None:
         self.recording.update_image(sequence, str(self.config.data_root / path))
@@ -869,17 +912,32 @@ class MainWindow(QMainWindow):
         if self._last_state in (AppState.ARMED, AppState.RECORDING):
             self._show_toast("Calibration is unavailable during a race — F12 ends it.")
             return
+        if self._cal_dialog is not None:
+            # Hidden means a full-screen counter/stimulus is running on top.
+            if self._cal_dialog.isVisible():
+                self._cal_dialog.raise_()
+                self._cal_dialog.activateWindow()
+            return
         dlg = CalibrationDialog(self.buffer, self.config.data_root, self.config,
                                 self, evdev=self.evdev_active)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dlg.notify.connect(self._show_toast)
+        self._cal_dialog = dlg
         self.press_hook = dlg.on_press
-        dlg.finished.connect(self._clear_press_hook)
-        dlg.destroyed.connect(self._clear_press_hook)
+        self._enable_shortcuts()
+        # ``finished`` covers every close of the visible dialog, ``destroyed``
+        # one that is closed while hidden for a full-screen run.
+        dlg.finished.connect(lambda *_: self._calibration_closed(dlg))
+        dlg.destroyed.connect(lambda *_: self._calibration_closed(dlg))
         dlg.show()
 
-    def _clear_press_hook(self, *_args) -> None:
+    def _calibration_closed(self, dlg) -> None:
+        # ``destroyed`` arrives late: ignore it once a newer dialog is open.
+        if self._cal_dialog is not dlg:
+            return
+        self._cal_dialog = None
         self.press_hook = None
+        self._enable_shortcuts()
 
     def _export(self) -> None:
         race_id = self.session.focused_race_id or self.controller.race_id
@@ -892,13 +950,29 @@ class MainWindow(QMainWindow):
         self._show_toast("Copied to clipboard — paste into Excel.")
 
     def _export_html(self) -> None:
+        # Renders the whole database on the GUI thread: never mid-race.
+        if self.session.phase in (Phase.ARMED, Phase.RECORDING):
+            self._show_toast("Can't export while armed or recording.")
+            return
         stamp = time.strftime("%Y%m%d-%H%M")
         out = self.config.data_root / f"export_{stamp}.html"
-        export_all_html(self.controller.storage, out)
+        try:
+            export_all_html(self.controller.storage, out)
+        except OSError as exc:
+            self._show_toast(f"Export failed: {exc}")
+            return
         self._show_toast(f"Saved full database to {out}")
 
     def _quit(self) -> None:
         self.close()
+
+    def closeEvent(self, event):  # noqa: N802
+        dlg = self._cal_dialog
+        if dlg is not None:
+            # Ends a full-screen run too: its parentless window would outlive us.
+            dlg.close()
+            self._calibration_closed(dlg)
+        super().closeEvent(event)
 
     def _focus_filter(self) -> None:
         if self._last_state in (AppState.READY, AppState.STREAM_DOWN,
@@ -982,6 +1056,23 @@ class MainWindow(QMainWindow):
         if self.about.isVisible():
             self.about.setGeometry(self.centralWidget().rect())
 
+    # ----------------------------------------------------------- trigger lost
+    def on_trigger_lost(self, reason: str) -> None:
+        """The evdev timing device died (main.py, via a queued signal).
+
+        Shows a banner that stays until the app is restarted, in every state
+        including a running race, and fails the pre-race check."""
+        self.trigger_lost = reason
+        if self._trigger_banner is not None:
+            self.banner_host.remove(self._trigger_banner)
+        self._trigger_banner = Banner(
+            styles.RED,
+            "Trigger device lost — crossings are NOT being recorded",
+            f"{reason}. Reconnect it and restart the app (Ctrl+Q): a running "
+            "race can be resumed. F12 still ends the race.")
+        self.banner_host.add_banner(self._trigger_banner)
+        self.ready.set_checks(self._pre_race_checks())
+
     # ----------------------------------------------------------------- resume
     def offer_resume(self, race_id: int) -> None:
         """Startup prompt for a race left un-ended (plan step 3.5, N4). Non-modal:
@@ -1006,6 +1097,8 @@ class MainWindow(QMainWindow):
         # screen (or leave the session in an illegal phase).
         if self.controller.running or self.session.phase is not Phase.IDLE:
             self._show_toast("Can't resume — a race is already on screen.")
+            return
+        if self._calibration_blocks():
             return
         blocked = self._scratch_arm_block()
         if blocked is not None:

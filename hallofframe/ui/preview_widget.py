@@ -33,7 +33,6 @@ class PreviewWidget(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
         self._timer.start(1000 // self._preview_fps)
-        self._preview_scale = 0.25  # 1080p -> ~480px
         # Full-frame image-normalised finish line (spec §13.3): the web renderer
         # already assumed 50 % = image centre; the app now matches it.
         self.finish_line_x = 0.5
@@ -47,7 +46,6 @@ class PreviewWidget(QWidget):
         self._rubber: QRectF | None = None
         self.setMinimumSize(320, 200)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.lag_s: float | None = None  # measured glass-to-screen lag (screen mode)
 
     # --- finish line ------------------------------------------------------
     def nudge(self, delta: float) -> None:
@@ -72,10 +70,6 @@ class PreviewWidget(QWidget):
             self.nudge(step)
             return
         super().keyPressEvent(event)
-
-    def set_lag(self, lag_s: float | None) -> None:
-        self.lag_s = lag_s
-        self.update()
 
     def set_finish_line(self, x: float) -> None:
         self.finish_line_x = max(0.0, min(1.0, x))

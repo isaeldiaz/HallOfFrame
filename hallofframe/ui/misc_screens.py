@@ -6,7 +6,6 @@ prompt. Both are non-modal states of the one window — not dialogs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..render import format_elapsed
@@ -84,8 +83,11 @@ class RaceOverScreen(QWidget):
         self._stats["Start"].setText(start_text)
         self._stats["Crossings"].setText(str(len(captures)))
         if captures:
-            self._stats["First"].setText(format_elapsed(captures[0]["elapsed_s"]))
-            self._stats["Last"].setText(format_elapsed(captures[-1]["elapsed_s"]))
+            # Finish order, not the DB sequence: an edited or cloned crossing
+            # can be the fastest without being the first row.
+            times = [c["elapsed_s"] for c in captures]
+            self._stats["First"].setText(format_elapsed(min(times)))
+            self._stats["Last"].setText(format_elapsed(max(times)))
         else:
             self._stats["First"].setText("—")
             self._stats["Last"].setText("—")
