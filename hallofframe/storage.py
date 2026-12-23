@@ -490,6 +490,19 @@ class Storage:
             self._touch(race_id)
             self._conn.commit()
 
+    def set_bow_suggestions(self, race_id: int,
+                            by_capture_id: dict[int, str | None]) -> None:
+        """Replace a race's ASR suggestions (§13.3.4) in one transaction.
+
+        Deliberately no ``_touch`` and no ``updated_at``: a suggestion is not
+        published, so the web ETag must not move (same rule as ``ui.*``)."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE capture SET bow_suggested=NULL WHERE race_id=?", (race_id,))
+            self._conn.executemany(
+                "UPDATE capture SET bow_suggested=? WHERE id=? AND race_id=?",
+                [(v, cid, race_id) for cid, v in by_capture_id.items()])
+
     def set_race_audio(self, race_id: int, path, offset) -> None:
         """Attach a race's recorded voice note (§13.3.4).
 

@@ -474,3 +474,34 @@ def test_migration_from_old_schema(data_root):
         assert [f["t_ms"] for f in st.frames_for_capture(cap_id)] == [1900, 2000]
     finally:
         st.close()
+
+
+def _three_captures(storage):
+    race_id = storage.create_race("R", 0.0, 0.0, "direct", 0.0, 0.0, "screen")
+    return race_id, [storage.insert_capture(race_id, n, float(n), float(n), float(n), 0.0)
+                     for n in (1, 2, 3)]
+
+
+def test_set_bow_suggestions_writes_and_clears(storage):
+    race_id, (c1, c2, c3) = _three_captures(storage)
+
+    def suggested():
+        return [c["bow_suggested"] for c in storage.captures_for_race(race_id)]
+
+    storage.set_bow_suggestions(race_id, {c1: "14", c2: "7"})
+    assert suggested() == ["14", "7", None]
+    storage.set_bow_suggestions(race_id, {c3: "3"})
+    assert suggested() == [None, None, "3"]
+
+
+def test_set_bow_suggestions_does_not_touch(storage, monkeypatch):
+    race_id, (c1, _c2, _c3) = _three_captures(storage)
+    monkeypatch.setattr(storage_mod, "_utcnow", _Clock())
+
+    def stamps():
+        return (storage.last_updated(race_id), storage.last_updated(),
+                [c["updated_at"] for c in storage.captures_for_race(race_id)])
+
+    before = stamps()
+    storage.set_bow_suggestions(race_id, {c1: "14"})
+    assert stamps() == before

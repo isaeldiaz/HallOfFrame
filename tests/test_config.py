@@ -141,3 +141,19 @@ def test_machine_written_files_are_written_atomically(config, data_root, monkeyp
         [200.0] * 6, "qt")
     assert replaced == ["settings.json", "calibration.json", "calibration.json"]
     assert calibration.Calibration.load(data_root).latency_median_ms == 50.0
+
+
+def test_voice_defaults_include_asr_keys(config):
+    voice = config().section("voice")
+    assert voice["whisper_cli"] == "whisper-cli"
+    assert voice["utterance_gap_s"] == 0.4
+    assert voice["transcribe_timeout_s"] == 600
+
+
+@pytest.mark.parametrize("line", ["utterance_gap_s = 0", "transcribe_timeout_s = -1",
+                                  'utterance_gap_s = "x"'])
+def test_voice_asr_numbers_must_be_positive(tmp_path, line):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[voice]\n{line}\n")
+    with pytest.raises(ConfigError):
+        load_config(path)

@@ -91,7 +91,8 @@ DEFAULTS: dict[str, Any] = {
         "cache_dir": "web-cache",  # relative to data_root; absolute allowed
     },
     # Booth audio (§13.3.4). R2 reads enabled/input/play_before_s/play_after_s;
-    # the transcribe*/model keys are release 3 (ASR) and unused until then.
+    # transcribe/model/whisper_cli/utterance_gap_s/transcribe_timeout_s are the ASR
+    # suggestions (asr.py).
     "voice": {
         "enabled": False,
         "input": "default",  # ALSA PCM for arecord -D
@@ -104,9 +105,12 @@ DEFAULTS: dict[str, Any] = {
         "play_before_s": 3.0,
         "play_after_s": 5.0,
         "transcribe": False,
-        "model": "base",
-        "transcribe_before_s": 1.0,
-        "transcribe_after_s": 4.0,
+        "model": "base",       # NB-Whisper ggml name tiny|base|small, or a path to a .bin
+        "whisper_cli": "whisper-cli",  # name on PATH or absolute path
+        "utterance_gap_s": 0.4,        # a longer silence starts the next bow number
+        "transcribe_timeout_s": 600,
+        "transcribe_before_s": 1.0,    # unused since §13.3.4 (whole-race transcription)
+        "transcribe_after_s": 4.0,     # unused, as above
     },
     "scratchpad": {"enabled": False},  # §13.3: live bow-number scratchpad (two-operator booth)
 }
@@ -225,6 +229,11 @@ def _validate(raw: dict[str, Any], path: Path) -> None:
     if timing.get("image_mode", "auto") not in ("auto", "off"):
         raise ConfigError(
             f"{path}: [timing] image_mode must be 'auto' or 'off'")
+    voice = raw.get("voice", {})
+    for key in ("utterance_gap_s", "transcribe_timeout_s"):
+        value = voice.get(key, 1)
+        if not isinstance(value, (int, float)) or value <= 0:
+            raise ConfigError(f"{path}: [voice] {key} must be a number > 0")
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> Config:

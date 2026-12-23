@@ -111,8 +111,8 @@ enabled = true               # §13.3 live bow-number scratchpad; needs an exter
 
 [voice]
 # Voice annotation — optional, off by default. R2 implements continuous
-# per-race recording + review playback (spec §13.3.4); the ASR keys
-# (transcribe*/model) are release 3 and unused until then.
+# per-race recording + review playback (spec §13.3.4); transcribe adds
+# offline speech-to-text bow suggestions.
 enabled = true
 input = "default"            # ALSA PCM for arecord -D. NOT the PipeWire default: "default"
                              # is ALSA card 0, which can miss a USB headset (and a muted
@@ -128,8 +128,11 @@ highpass_hz = 0.0            # playback one-pole high-pass; 0 disables (150 cuts
 press_mute_ms = 0            # playback: mute ±press_mute_ms/2 around t_press (button click); 0 disables
 play_before_s = 3.0          # review playback window, seconds before the crossing
 play_after_s = 5.0           # ... and after
-# transcribe*/model: release 3 (ASR), unused until then
-transcribe = false           # stage 2: local speech-to-text bow suggestions
-model = "base"               # faster-whisper model name
-transcribe_before_s = 1.0    # transcription window, seconds before the crossing
-transcribe_after_s = 4.0     # ... and after
+transcribe = false           # Transcribe (T) / Accept (A) in review; needs whisper.cpp + a model
+model = "base"               # NB-Whisper ggml name tiny|base|small (<data_root>/models/
+                             # ggml-nb-whisper-<name>.bin), or a path to a .bin
+whisper_cli = "whisper-cli"  # name on PATH or absolute path
+utterance_gap_s = 0.4        # a longer silence starts the next bow number
+transcribe_timeout_s = 600   # give up after this long
+transcribe_before_s = 1.0    # unused since §13.3.4 (whole-race transcription)
+transcribe_after_s = 4.0     # unused, as above

@@ -1,6 +1,8 @@
 """Deterministic test doubles for the Phase 0 injection seams (step 0.4)."""
 from __future__ import annotations
 
+from hallofframe.asr import RunResult
+
 
 class _Scheduled:
     """Handle returned by :class:`FakeScheduler` (mirrors ``threading.Timer``)."""
@@ -56,3 +58,20 @@ class FakeClock:
     def advance(self, seconds: float) -> float:
         self.now += seconds
         return self.now
+
+
+class FakeRunner:
+    """Stands in for whisper-cli: returns canned JSON text (or an error)."""
+
+    def __init__(self, json_text, error=None):
+        self.json_text = json_text
+        self.error = error
+        self.calls = []
+        self.cancelled = False
+
+    def run(self, cmd, out_base, timeout_s):
+        self.calls.append((cmd, out_base, timeout_s))
+        return RunResult(self.json_text, self.error)
+
+    def cancel(self):
+        self.cancelled = True
