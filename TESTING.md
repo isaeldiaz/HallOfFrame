@@ -330,7 +330,7 @@ nothing about N4.
 **Proves:** F6, spec §6.8.
 **Pass:** the copied table pastes into Excel with the columns listed in §6.8;
 times render as `M:SS.cc`; the time source is one of `press`/`frame`/`manual`;
-soft-deleted rows are excluded; a bow number like `07` keeps its zero.
+soft-deleted rows are excluded.
 
 The `D` HTML export passes when the generated page (written into the data root)
 shows one card per crossing with the captured frame, grouped by race and ordered
