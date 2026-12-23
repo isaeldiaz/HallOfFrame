@@ -661,6 +661,32 @@ class ReviewScreen(QWidget):
             self.controller.set_bow_number(cap["id"], value or None)
             cap["bow_number"] = value or None
 
+    def _refresh_capture(self, cap: dict) -> None:
+        """Re-read *cap*'s time and image from the DB into the cached dict (in
+        place) and push what changed to its row.
+
+        The bow is left out: a field being typed in must not be overwritten."""
+        fresh = self.controller.storage.capture(cap["id"])
+        if fresh is None:
+            return
+        old_elapsed, old_image = cap["elapsed_s"], cap["primary_image"]
+        for key in ("elapsed_s", "elapsed_source", "image_flag", "target_ms",
+                    "primary_image", "primary_frame_id"):
+            cap[key] = fresh[key]
+        seq = cap["sequence"]
+        if cap["elapsed_s"] != old_elapsed:
+            # Only a real time change rewrites the time field and re-sorts: Tab
+            # re-affirming the same frame must not clobber an in-progress edit.
+            self.list.refresh_time(seq, cap["elapsed_s"], cap["elapsed_source"])
+            self.list.set_selected(self._selected_seq)
+        else:
+            self.list.refresh_source(seq, cap["elapsed_source"])
+        self.list.refresh_flag(seq, cap["image_flag"],
+                               bool(cap["debounce_suspect"]))
+        if cap["primary_image"] != old_image:
+            self.list.update_thumb(seq, str(self.data_root / cap["primary_image"])
+                                   if cap["primary_image"] else None)
+
     def _time_edited(self, sequence: int, raw: str) -> None:
         """Parse and persist an edited elapsed time; revert invalid input.
 
@@ -686,17 +712,11 @@ class ReviewScreen(QWidget):
         if not self.controller.update_crossing_time(cap["id"], elapsed):
             self.list.refresh_time(sequence, cap["elapsed_s"])
             return
-        cap["elapsed_s"] = elapsed
-        cap["elapsed_source"] = "manual"
-        self.list.refresh_time(sequence, elapsed, "manual")
-        fresh = self.controller.storage.capture(cap["id"])
-        if fresh is not None:
-            cap["image_flag"] = fresh["image_flag"]
-            cap["primary_image"] = fresh["primary_image"]
-            cap["primary_frame_id"] = fresh["primary_frame_id"]
-            cap["target_ms"] = fresh["target_ms"]
-        self.list.refresh_flag(sequence, cap["image_flag"],
-                               bool(cap.get("debounce_suspect")))
+        old_elapsed = cap["elapsed_s"]
+        self._refresh_capture(cap)
+        if cap["elapsed_s"] == old_elapsed:
+            # Same time typed differently ("1.5"): show it as M:SS.cc again.
+            self.list.refresh_time(sequence, old_elapsed)
         if self._selected_seq == sequence:
             self._show_capture(sequence)
             self._show_primary()
@@ -905,28 +925,9 @@ class ReviewScreen(QWidget):
         cap = self._selected_capture()
         if cap is None:
             return
-        elapsed = self.controller.reset_time_to_press(cap["id"])
-        if elapsed is None:
+        if self.controller.reset_time_to_press(cap["id"]) is None:
             return
-        cap["elapsed_s"] = elapsed
-        cap["elapsed_source"] = "press"
-        for c in self._captures:
-            if c["id"] == cap["id"]:
-                c["elapsed_s"] = elapsed
-                c["elapsed_source"] = "press"
-        fresh = self.controller.storage.capture(cap["id"])
-        if fresh is not None:
-            cap["primary_image"] = fresh["primary_image"]
-            cap["primary_frame_id"] = fresh["primary_frame_id"]
-            cap["target_ms"] = fresh["target_ms"]
-            cap["image_flag"] = fresh["image_flag"]
-        self.list.refresh_time(cap["sequence"], elapsed, "press")
-        self.list.refresh_flag(cap["sequence"], cap["image_flag"],
-                               bool(cap.get("debounce_suspect")))
-        self.list.set_selected(cap["sequence"])
-        if cap["primary_image"]:
-            self.list.update_thumb(cap["sequence"],
-                                   str(self.data_root / cap["primary_image"]))
+        self._refresh_capture(cap)
         self._show_capture(cap["sequence"])
         self._show_primary()
 
@@ -1142,28 +1143,9 @@ class ReviewScreen(QWidget):
         cap = getattr(self, "_current_capture", None)
         if cap is None or f is None:
             return False
-        old_elapsed = cap["elapsed_s"]
-        path = self.controller.set_primary(cap["id"], f["id"])
-        if not path:
+        if not self.controller.set_primary(cap["id"], f["id"]):
             return False
-        fresh = self.controller.storage.capture(cap["id"])
-        if fresh is not None:
-            cap["elapsed_s"] = fresh["elapsed_s"]
-            cap["elapsed_source"] = fresh["elapsed_source"]
-        for c in self._captures:
-            if c["id"] == cap["id"]:
-                c["primary_image"] = path
-                c["primary_frame_id"] = f["id"]
-                c["elapsed_s"] = cap["elapsed_s"]
-                c["elapsed_source"] = cap["elapsed_source"]
-        if cap["elapsed_s"] != old_elapsed:
-            # A real time change can reorder the fastest-first list. When the
-            # time did not move (Tab re-affirming the same frame) skip the
-            # rebuild so an in-progress time edit in the field is not clobbered.
-            self.list.refresh_time(cap["sequence"], cap["elapsed_s"],
-                                   cap.get("elapsed_source"))
-            self.list.set_selected(cap["sequence"])
-        self.list.update_thumb(cap["sequence"], str(self.data_root / path))
+        self._refresh_capture(cap)
         self._show_frame(f["path"])
         return True
 

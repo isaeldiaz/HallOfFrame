@@ -407,7 +407,7 @@ class CrossingList(QWidget):
         self._rows[data["sequence"]] = row
         self._rebuild()
 
-    def update_thumb(self, sequence: int, path: str) -> None:
+    def update_thumb(self, sequence: int, path: str | None) -> None:
         """Populate a row's thumbnail once the deferred image is selected."""
         row = self._rows.get(sequence)
         if row is not None:
@@ -451,6 +451,12 @@ class CrossingList(QWidget):
         row = self._rows.get(sequence)
         if row is not None:
             row.set_flag(image_flag, suspect)
+
+    def refresh_source(self, sequence: int, source: str | None) -> None:
+        """Update a row's ·p/·m marker when its time did not change."""
+        row = self._rows.get(sequence)
+        if row is not None:
+            row.set_source(source)
 
     def refresh_bow(self, sequence: int, text: str | None) -> None:
         """Update one row's bow number (live capture flow)."""

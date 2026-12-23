@@ -553,6 +553,24 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual(screen._selected_seq, seq)
         self.assertEqual(screen.list._rows[seq].src_lbl.text(), "·p")
 
+    def test_reaffirming_the_frame_keeps_a_time_being_typed(self):
+        screen = self.review()
+        time_edit = screen.list._rows[screen._selected_seq].time_edit
+        time_edit.setText("9.9")
+        self.assertTrue(screen._commit_selected_frame())
+        self.assertEqual(time_edit.text(), "9.9")
+
+    def test_retyping_the_same_time_reformats_it_and_marks_it_manual(self):
+        screen = self.review()
+        seq = screen._selected_seq
+        row = screen.list._rows[seq]
+        row.time_edit.setText("1.0")
+        screen._time_edited(seq, "1.0")
+        self.assertEqual(row.time_edit.text(), format_elapsed(1.0))
+        self.assertEqual(row.src_lbl.text(), "·m")
+        screen.reset_selected_time()
+        self.assertEqual(row.src_lbl.text(), "·p")
+
     def test_caption_shows_the_frame_delta(self):
         screen = self.review()
         screen.setFocus()
