@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import io
-import os
 import tempfile
 import threading
 import unittest
@@ -163,17 +162,15 @@ class TestThumbRoute(unittest.TestCase):
                 f"cache file escaped: {path}")
 
     def test_unwritable_cache_still_serves(self):
-        if os.geteuid() == 0:
-            self.skipTest("root ignores directory permissions")
-        self.cache_root.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.cache_root, 0o500)
-        try:
-            status, headers, body = self._get(f"/thumb/{self.quoted}")
-            self.assertEqual(status, 200)
-            img = Image.open(io.BytesIO(body))
-            self.assertEqual(img.size, (480, 270))
-        finally:
-            os.chmod(self.cache_root, 0o700)
+        # A regular file where the cache directory belongs: mkdir fails on every
+        # OS and for every user, unlike directory permissions.
+        self.assertFalse(self.cache_root.exists())
+        self.cache_root.write_bytes(b"")
+        status, headers, body = self._get(f"/thumb/{self.quoted}")
+        self.assertEqual(status, 200)
+        img = Image.open(io.BytesIO(body))
+        self.assertEqual(img.size, (480, 270))
+        self.assertEqual(self.cache_root.read_bytes(), b"")
 
 
 if __name__ == "__main__":

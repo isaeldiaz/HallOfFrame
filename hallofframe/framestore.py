@@ -69,7 +69,7 @@ class FrameStore:
         rows = []
         for ms, frame in by_ms.items():
             path = (frames_dir / f"{ms:08d}.jpg").relative_to(self.storage.data_root)
-            rows.append((self.race_id, ms, frame.t_recv, str(path)))
+            rows.append((self.race_id, ms, frame.t_recv, path.as_posix()))
         return self.storage.insert_frames(rows)
 
 

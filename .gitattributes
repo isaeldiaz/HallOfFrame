@@ -1,0 +1,4 @@
+# Byte-exact snapshots: never convert line endings.
+tests/goldens/* -text
+# Run on Linux; CRLF breaks the shebang.
+*.sh text eol=lf
