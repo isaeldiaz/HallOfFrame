@@ -509,8 +509,11 @@ class CaptureController:
             def _fire() -> None:
                 with self._timers_lock:
                     self._timers.discard(timer)
-                self._select_images(capture_id, sequence, target, race_dir,
-                                    store, t0)
+                try:
+                    self._select_images(capture_id, sequence, target, race_dir,
+                                        store, t0)
+                except Exception as exc:
+                    self._photo_failed(capture_id, sequence, exc)
 
             if self._scheduler is not None:
                 timer = self._scheduler(delay, _fire)
@@ -529,6 +532,17 @@ class CaptureController:
                              elapsed=elapsed, target=target,
                              image_flag=image_flag,
                              debounce_suspect=int(payload["debounce_suspect"]))
+
+    def _photo_failed(self, capture_id: int, sequence: int, exc: Exception) -> None:
+        """Report a failed deferred photo save (timer thread). The time is
+        already committed; flag the crossing unless a primary was attached."""
+        self._warn(f"photo for crossing {sequence} not saved: {exc}")
+        try:
+            row = self.storage.capture(capture_id)
+            if row is not None and row["primary_frame_id"] is None:
+                self.storage.update_capture(capture_id, image_flag="missing")
+        except Exception:
+            pass  # storage is what failed; the warning above is all we can do
 
     def _select_images(self, capture_id: int, sequence: int, target: float,
                        race_dir, store=None, t0=None) -> None:

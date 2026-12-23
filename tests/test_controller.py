@@ -68,6 +68,50 @@ class TestController(Base):
         # Startable again once storage recovers.
         self.assertNotEqual(self.controller.start_race(1020.0, name="B"), first)
 
+    def test_failed_photo_save_warns_and_flags_missing(self):
+        self.seed_buffer(self.buffer)
+        events = []
+        self.controller.events = lambda k, p: events.append((k, p))
+        race_id = self.controller.start_race(1000.0, name="Race-T")
+        self.controller.record_crossing(1005.0)
+        self.commit()
+        with mock.patch.object(self.controller.store, "save",
+                               side_effect=OSError("disk full")):
+            self.scheduler.advance(0.6)  # must not raise out of the timer
+        row = self.storage.captures_for_race(race_id)[0]
+        self.assertEqual(row["image_flag"], "missing")
+        self.assertAlmostEqual(row["elapsed_s"], 5.0, places=6)
+        warnings = [p["message"] for k, p in events if k == "warning"]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("disk full", warnings[0])
+
+    def test_failure_after_the_primary_is_set_keeps_the_photo(self):
+        self.seed_buffer(self.buffer)
+        race_id = self.controller.start_race(1000.0, name="Race-T")
+        self.controller.record_crossing(1005.0)
+        self.commit()
+        real = self.storage.set_primary
+
+        def _set_then_fail(*args, **kw):
+            real(*args, **kw)
+            raise OSError("commit failed")
+
+        with mock.patch.object(self.storage, "set_primary", _set_then_fail):
+            self.scheduler.advance(0.6)
+        row = self.storage.captures_for_race(race_id)[0]
+        self.assertIsNotNone(row["primary_frame_id"])
+        self.assertIsNone(row["image_flag"])
+
+    def test_photo_failure_with_storage_down_does_not_escape(self):
+        self.seed_buffer(self.buffer)
+        self.controller.start_race(1000.0, name="Race-T")
+        self.controller.record_crossing(1005.0)
+        self.commit()
+        boom = mock.Mock(side_effect=OSError("database gone"))
+        with mock.patch.multiple(self.storage, capture=boom, update_capture=boom,
+                                 frame_times=boom):
+            self.scheduler.advance(0.6)
+
     def test_trigger_without_race_ignored(self):
         self.seed_buffer(self.buffer)
         self.assertIsNone(self.controller.record_crossing(2000.0))
