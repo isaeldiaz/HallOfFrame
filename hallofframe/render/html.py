@@ -717,16 +717,11 @@ def _src(rel_path: str, img_base: str = "") -> str:
         urllib.parse.quote(rel_path.replace("\\", "/")), quote=True)
 
 
-# Kept as a module-level alias: ``export.py`` (and its shim test) imports
-# ``_row_value`` from here; the one implementation lives in ``render``.
-_row_value = row_value
-
-
 def _thumb_html(capture, position: int = 0, img_base: str = "",
                 *, deferred_photos: bool = False) -> str:
     rel = capture["primary_image"] or ""
     word = flag_word(capture["image_flag"],
-                     _row_value(capture, "debounce_suspect", 0))
+                     row_value(capture, "debounce_suspect", 0))
     badge = f'<span class="badge">{_esc(word)}</span>' if word else ""
     if not rel:
         return ('<div class="thumb thumb-empty">'
@@ -765,14 +760,14 @@ def _meta_cell(label: str, value: str) -> str:
 def _card_html(capture, position: int, img_base: str = "",
                *, deferred_photos: bool = False) -> str:
     word = flag_word(capture["image_flag"],
-                     _row_value(capture, "debounce_suspect", 0))
+                     row_value(capture, "debounce_suspect", 0))
     bow = capture["bow_number"] or ""
     notes = capture["notes"] or ""
     elapsed = format_elapsed(capture["elapsed_s"])
-    if _row_value(capture, "t0_reconstructed", 0):
+    if row_value(capture, "t0_reconstructed", 0):
         elapsed = "~" + elapsed  # measured after a reconstructed resume (N4)
     elapsed_raw = "%.2f" % capture["elapsed_s"]
-    source = _row_value(capture, "elapsed_source", "press") or "press"
+    source = row_value(capture, "elapsed_source", "press") or "press"
     seq = "#%03d" % position
     search = " ".join(str(v) for v in (capture["sequence"], bow, elapsed, notes,
                                        word) if v)
@@ -808,16 +803,16 @@ def _race_html(race, captures, img_base: str = "", excel_id: int | None = None,
                *, deferred_photos: bool = False) -> str:
     t0_wall = race["t0_wall"]
     gun = local_hms(t0_wall) if t0_wall is not None else "—"
-    mode = _row_value(race, "viewing_mode", "") or "—"
-    trigger_mode = _row_value(race, "trigger_mode", "")
+    mode = row_value(race, "viewing_mode", "") or "—"
+    trigger_mode = row_value(race, "trigger_mode", "")
     if trigger_mode:
         mode = f"{mode} · {trigger_mode}"
-    latency = _row_value(race, "latency_s", None)
+    latency = row_value(race, "latency_s", None)
     delta = f"{float(latency) * 1000:.0f} ms" if latency not in (None, "") else "—"
     label = " · ".join(p for p in (
         f"RACE {race['race_no']}" if race["race_no"] else "UNLISTED",
         f"HEAT {race['heat_no']}" if race["heat_no"] else "") if p)
-    reconstructed = _row_value(race, "t0_reconstructed", 0)
+    reconstructed = row_value(race, "t0_reconstructed", 0)
     warn = ""
     if reconstructed:
         warn = ('<div class="warn">Gun start was reconstructed after a '
@@ -840,7 +835,7 @@ def _race_html(race, captures, img_base: str = "", excel_id: int | None = None,
     if excel_id is not None:
         excel = (f'<button type="button" data-excel="{int(excel_id)}" '
                  'class="excel-btn">Copy as Excel</button>')
-    updated = _updated_hms(_row_value(race, "updated_at"))
+    updated = _updated_hms(row_value(race, "updated_at"))
     return (
         f'<section data-race="{_esc(search)}">'
         '<div class="race-head">'

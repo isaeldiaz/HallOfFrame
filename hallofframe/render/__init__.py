@@ -1,6 +1,6 @@
 """Rendering helpers shared by the CSV, clipboard and HTML exporters.
 
-The split out of ``export.py`` (plan step 6.1) keeps the format helpers here so
+The format helpers live here so
 ``render.csv``, ``render.clipboard`` and ``render.html`` can share them without
 importing each other's heavy modules. This module must not import
 ``render.html`` (that would be circular).

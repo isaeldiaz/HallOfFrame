@@ -560,7 +560,6 @@ hallofframe/
         csv.py           # export_csv / export_all_csv
         clipboard.py     # clipboard_data
         html.py          # page() skeleton + build_all_html
-    export.py            # deprecation shim re-exporting render.*
     ui/
         __init__.py
         main_window.py   # builds screens, forwards to Session
@@ -1218,7 +1217,7 @@ resolution, fps, lens, `mean_frame_bytes` — lives in `calibration.json`, and t
 application computes `Δ` from that plus `reaction_offset_ms` out of
 `config.toml`. This also removes the `tomli-w` dependency.
 
-### 6.8 `export.py`
+### 6.8 `render/` — CSV, clipboard and HTML export
 
 CSV columns:
 `position, bow_number, elapsed_seconds, elapsed_formatted, elapsed_source, wall_clock_utc, image_file, image_flag, notes`

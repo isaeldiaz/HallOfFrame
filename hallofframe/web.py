@@ -50,11 +50,10 @@ from urllib.parse import unquote
 from PIL import Image
 
 from .config import load_config
-from .render import local_hms
+from .render import local_hms, row_value
 from .render.clipboard import clipboard_data
 from .render.html import (_PHOTO_CSS, _PHOTO_JS, _about_footer, _esc,
-                          _race_html, _row_value, _updated_hms, _viewer_html,
-                          page)
+                          _race_html, _updated_hms, _viewer_html, page)
 from .storage import Storage
 
 _IMG_TYPES = {
@@ -240,7 +239,7 @@ def build_index(storage: Storage) -> str:
         label = " · ".join(p for p in (
             f"RACE {race['race_no']}" if race["race_no"] else "UNLISTED",
             f"HEAT {race['heat_no']}" if race["heat_no"] else "") if p) or "UNLISTED"
-        row_updated = _updated_hms(_row_value(race, "updated_at"))
+        row_updated = _updated_hms(row_value(race, "updated_at"))
         rows.append(
             '<tr class="row">'
             f'<td class="td-label">{_esc(label)}'

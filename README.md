@@ -282,8 +282,7 @@ hallofframe/
   storage.py       SQLite persistence (WAL, foreign_keys ON); `updated_at`,
                    `meta`, `frame` table.
   framestore.py    Gun-indexed frame store (one file per t_ms per race).
-  render/          csv.py, clipboard.py, html.py split out of export.py.
-  export.py        Deprecation shim re-exporting render.*.
+  render/          csv.py, clipboard.py, html.py exporters and shared format helpers.
   web.py           Separate-process HTTP results server (own read-only SQLite
                    connection; live race pages, frames, "Copy as Excel").
   config.py        config.toml load + defaults (never writes the file).
