@@ -16,6 +16,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QLineEdit
 
+from hallofframe.ui import styles
 from hallofframe.ui.crossing_list import CrossingList, _Row
 
 pytestmark = pytest.mark.qt
@@ -114,6 +115,24 @@ def test_time_changed_under_the_focused_field_is_selected(qapp):
     assert qapp.focusWidget() is field
     assert field.selectedText() == "0:30.00"
     lst.close()
+    lst.deleteLater()
+
+
+def test_selecting_restyles_only_the_old_and_new_rows(qapp):
+    lst = CrossingList(editable=True)
+    lst.set_rows([_data(s, float(s)) for s in (1, 2, 3, 4)])
+    unselected = lst._rows[4].styleSheet()
+    lst.set_selected(1)
+    styled = []
+    real = _Row.set_highlight
+    with mock.patch.object(_Row, "set_highlight", autospec=True, side_effect=(
+            lambda row, on: (styled.append((row.sequence, on)), real(row, on)))):
+        lst.set_selected(3)
+    assert sorted(styled) == [(1, False), (3, True)]
+    assert styles.BLUE in lst._rows[3].bow_edit.styleSheet()
+    assert styles.BLUE not in lst._rows[1].bow_edit.styleSheet()
+    # A row that was never selected looks the same as a deselected one.
+    assert lst._rows[1].styleSheet() == unselected != ""
     lst.deleteLater()
 
 

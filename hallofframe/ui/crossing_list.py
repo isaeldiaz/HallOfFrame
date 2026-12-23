@@ -172,6 +172,7 @@ class _Row(QWidget):
         self.editable = editable
         self.deleted = bool(data.get("deleted"))
         self._data = data
+        self._selected = False
         self._base_border = "transparent"
         self.lay = QHBoxLayout(self)
         self.lay.setContentsMargins(28, 12, 28, 12)
@@ -250,15 +251,10 @@ class _Row(QWidget):
             self.bow_edit.editingFinished.connect(
                 lambda: self.bow_edited.emit(self.sequence,
                                              self.bow_edit.text()))
-            self.bow_edit.setStyleSheet(
-                f"QLineEdit{{background:#0b0f12;"
-                f" border:1px solid {styles.PANEL_BORDER};"
-                f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
-                f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
-                " text-align:center; padding:4px;}")
             self.lay.addWidget(self.bow_edit)
-
-        self.apply_deleted_style()
+            self.set_highlight(False)
+        else:
+            self.apply_deleted_style()
 
     # --- soft-delete presentation ----------------------------------------
     def _strike_widgets(self) -> list:
@@ -316,10 +312,23 @@ class _Row(QWidget):
         elif hasattr(self, "bow_lbl"):
             self.bow_lbl.setText(text or "")
 
+    def _bow_style(self) -> str:
+        border = styles.BLUE if self._selected else styles.PANEL_BORDER
+        return (f"QLineEdit{{background:#0b0f12; border:1px solid {border};"
+                f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
+                f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
+                " text-align:center; padding:4px;}")
+
     def set_highlight(self, on: bool) -> None:
+        self._selected = on
         border = styles.BLUE if on else self._base_border
         self.setStyleSheet(f"QWidget{{border-left:3px solid {border};"
                            f" background:{styles.PANEL if on else 'transparent'};}}")
+        if self.editable:
+            self.bow_edit.setStyleSheet(self._bow_style())
+        # setStyleSheet may reset the fields' fonts, so the deleted
+        # strike-through is re-applied after the highlight style.
+        self.apply_deleted_style()
         self.update()
 
 
@@ -441,14 +450,12 @@ class CrossingList(QWidget):
         return len(self._rows)
 
     def set_selected(self, sequence: int | None) -> None:
+        changed = {self._selected, sequence}
         self._selected = sequence
-        for seq, row in self._rows.items():
-            row.set_highlight(seq == sequence)
-            if seq in self._edits:
-                self._edits[seq].setStyleSheet(self._input_style(seq == sequence))
-            # setStyleSheet may reset the bow field's font, so the deleted
-            # strike-through is re-applied after the highlight style.
-            row.apply_deleted_style()
+        for seq in changed:  # styling a row is slow; the others are unchanged
+            row = self._rows.get(seq)
+            if row is not None:
+                row.set_highlight(seq == sequence)
 
     def set_deleted(self, sequence: int, deleted: bool) -> None:
         """Mark a row deleted/restored in place (plan step 7.2)."""
@@ -540,12 +547,3 @@ class CrossingList(QWidget):
             row.seq_lbl.setText(f"{pos:03d}")
             self._v.addWidget(row)
         self._v.addStretch(1)
-
-
-
-    def _input_style(self, selected: bool) -> str:
-        border = styles.BLUE if selected else styles.PANEL_BORDER
-        return (f"QLineEdit{{background:#0b0f12; border:1px solid {border};"
-                f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
-                f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
-                " text-align:center; padding:4px;}")
