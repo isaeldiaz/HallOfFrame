@@ -227,6 +227,15 @@ class TestReviewScreen(unittest.TestCase):
                         "a focused text field must get its own characters")
 
     # --- 5. navigation must survive a focused bow field -------------------
+    def test_bow_edited_back_to_its_loaded_value_is_persisted(self):
+        screen = self.review()
+        seq = screen._selected_seq
+        bow = screen.list._rows[seq].bow_edit
+        for text in ("8", "", "7", "8", "7"):
+            bow.setText(text)
+            bow.editingFinished.emit()
+            self.assertEqual(self.bows()[seq] or "", text)
+
     def test_shift_arrow_and_up_down_work_from_a_bow_field(self):
         screen = self.review()
         screen.setFocus()

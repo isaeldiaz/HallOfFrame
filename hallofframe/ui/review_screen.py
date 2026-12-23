@@ -659,6 +659,7 @@ class ReviewScreen(QWidget):
         cap = next((c for c in self._captures if c["sequence"] == sequence), None)
         if cap and (value or "") != (cap["bow_number"] or ""):
             self.controller.set_bow_number(cap["id"], value or None)
+            cap["bow_number"] = value or None
 
     def _time_edited(self, sequence: int, raw: str) -> None:
         """Parse and persist an edited elapsed time; revert invalid input.
