@@ -6,11 +6,17 @@ positions are WAV seconds unless named ``span`` (seconds into the waveform).
 """
 from __future__ import annotations
 
+import wave
+
 from PySide6.QtCore import QObject, Signal
 
 from ..audio import RATE, clip_bounds, process_clip, read_clip, wav_duration_s
 from .audio_view import AudioView
 from .clip_player import ClipPlayer
+
+# What reading a truncated, corrupt or vanished WAV raises.
+_READ_ERRORS = (OSError, EOFError, wave.Error)
+_UNREADABLE = "Audio recording unreadable"
 
 
 def press_elapsed(race, cap) -> float | None:
@@ -111,7 +117,8 @@ class ReviewAudio(QObject):
             return None
         try:
             total_s = wav_duration_s(self._path)
-        except Exception:
+        except _READ_ERRORS:
+            self.notify.emit(_UNREADABLE)
             return None
         lo = max(0.0, min(presses) - float(self._voice["play_before_s"]))
         hi = min(total_s, max(presses) + float(self._voice["play_after_s"]))
@@ -133,7 +140,8 @@ class ReviewAudio(QObject):
         if key != self._wave_key:
             try:
                 pcm = read_clip(self._path, start_s, dur_s)
-            except Exception:
+            except _READ_ERRORS:
+                self.notify.emit(_UNREADABLE)
                 self._clear_waveform()
                 return
             self._span_start = start_s
@@ -202,8 +210,8 @@ class ReviewAudio(QObject):
             return None
         try:
             total_s = wav_duration_s(self._path)
-        except Exception:
-            self.notify.emit("No audio recording for this race")
+        except _READ_ERRORS:
+            self.notify.emit(_UNREADABLE)
             return None
         bounds = clip_bounds(elapsed, 0.0, self._offset,
                              float(self._voice["play_before_s"]),
@@ -214,8 +222,8 @@ class ReviewAudio(QObject):
             return None
         try:
             return self._read_clip(*bounds, elapsed - self._offset)
-        except Exception:
-            self.notify.emit("No audio recording for this race")
+        except _READ_ERRORS:
+            self.notify.emit(_UNREADABLE)
             return None
 
     def _build_free_clip(self, start_wav: float) -> dict | None:
@@ -227,7 +235,8 @@ class ReviewAudio(QObject):
             return None
         try:
             total_s = wav_duration_s(self._path)
-        except Exception:
+        except _READ_ERRORS:
+            self.notify.emit(_UNREADABLE)
             return None
         start_s = max(0.0, min(start_wav, total_s))
         dur_s = float(self._voice["play_before_s"]) + float(self._voice["play_after_s"])
@@ -239,7 +248,8 @@ class ReviewAudio(QObject):
         press = min(inside, key=lambda p: abs(p - start_s)) if inside else None
         try:
             return self._read_clip(start_s, end_s - start_s, press)
-        except Exception:
+        except _READ_ERRORS:
+            self.notify.emit(_UNREADABLE)
             return None
 
     def _read_clip(self, start_s: float, dur_s: float,

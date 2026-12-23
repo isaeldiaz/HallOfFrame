@@ -102,6 +102,35 @@ class TestReviewAudio(unittest.TestCase):
         assert notes
         assert not screen.play_btn.isEnabled()
 
+    def test_unreadable_recording_is_not_reported_as_missing(self):
+        wav = self.data_root / "races" / "0001_R" / "audio.wav"
+        whole = wav.read_bytes()
+        screen = self.review()
+        screen._select(2)
+        notes = []
+        screen.notify.connect(notes.append)
+        for broken in (b"", b"not a wav file at all", whole[:20]):
+            wav.write_bytes(broken)
+            notes.clear()
+            with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
+                screen.play_selected()
+                screen.audio._seek(0.5)
+            play.assert_not_called()
+            assert notes == ["Audio recording unreadable"] * 2
+        notes.clear()
+        screen.load_captures()
+        assert notes == ["Audio recording unreadable"]
+        assert screen.audio.view._env == []
+        assert screen.play_btn.isEnabled()
+
+    def test_a_bug_in_the_filter_is_not_swallowed(self):
+        screen = self.review()
+        screen._select(2)
+        with mock.patch("hallofframe.ui.review_audio.process_clip",
+                        side_effect=TypeError):
+            with pytest.raises(TypeError):
+                screen.play_selected()
+
     def test_no_audio_leaves_view_empty(self):
         self.storage.set_race_audio(self.race_id, None, None)
         screen = self.review()
