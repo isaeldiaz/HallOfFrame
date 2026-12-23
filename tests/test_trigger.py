@@ -124,7 +124,7 @@ def test_on_lost_failure_does_not_escape(open_listener):
     open_listener(_LoopDevice(error=_unplugged())).run()  # no callback at all
 
 
-def test_build_trigger_names_the_lost_device(open_listener, config, monkeypatch):
+def test_build_trigger_reports_each_lost_device_separately(open_listener, config, monkeypatch):
     pytest.importorskip("PySide6")
     from hallofframe.main import build_trigger
 
@@ -132,18 +132,16 @@ def test_build_trigger_names_the_lost_device(open_listener, config, monkeypatch)
     monkeypatch.setattr(TriggerListener, "_apply_clock_domain", lambda self: None)
     cfg = config(trigger={"device_path": "/dev/button",
                           "end_device_path": "/dev/keyboard"})
-    lost = []
+    lost, end_lost = [], []
     noop = lambda *a: None
     primary, fallback, extras = build_trigger(cfg, noop, noop, noop,
-                                              on_lost=lost.append)
+                                              on_lost=lost.append,
+                                              on_end_lost=end_lost.append)
     for listener in [primary] + extras:
         listener.join(5.0)
     assert fallback is False
-    assert len(lost) == 2
-    button = next(m for m in lost if "/dev/button" in m)
-    keyboard = next(m for m in lost if "/dev/keyboard" in m)
-    assert "timing" in button.lower()
-    assert "end-race" in keyboard.lower()
+    assert len(lost) == 1 and "/dev/button" in lost[0]
+    assert len(end_lost) == 1 and "/dev/keyboard" in end_lost[0]
 
 
 def test_key_up_is_ignored():

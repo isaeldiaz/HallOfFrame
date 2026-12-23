@@ -31,7 +31,8 @@ class _TriggerBridge(QObject):
     capture_deleted = Signal(int)   # (sequence)
     scratch_changed = Signal(object)  # (payload dict)
     warning = Signal(str)           # toast message from a worker thread
-    trigger_lost = Signal(str)      # an evdev device disappeared
+    trigger_lost = Signal(str)      # the timing device disappeared
+    end_device_lost = Signal(str)   # the separate end-key device disappeared
 
 
 class _NullTransport:
@@ -171,7 +172,7 @@ def _end_handlers(on_end, end_keycodes):
 
 
 def build_trigger(config, on_crossing, on_start, on_end=None, logger=None,
-                  on_lost=None):
+                  on_lost=None, on_end_lost=None):
     """Construct trigger listener(s) from config; fall back to Qt if unavailable.
 
     Returns ``(primary, fallback, extras)`` where:
@@ -182,19 +183,14 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None,
         is built on ``end_device_path`` to handle ONLY the end keycodes, leaving
         the keyboard ungrabbed so Qt still receives typing (e.g. boat numbers).
 
-    ``on_lost(message)`` is called from a listener thread when its device
-    disappears; the message says which device and what no longer works.
+    ``on_lost(reason)`` / ``on_end_lost(reason)`` are called from the listener
+    thread when the timing / separate end device disappears.
     """
     from .trigger import TriggerError, TriggerListener
     trig = config.section("trigger")
     device = trig["device_path"]
     end_device = trig.get("end_device_path") or ""
     debounce_ms = float(config.section("timing")["debounce_ms"])
-
-    def _lost(what):
-        if on_lost is None:
-            return None
-        return lambda detail: on_lost(f"{what} ({detail})")
 
     handlers = {int(c): on_crossing for c in trig["crossing_keycodes"]}
     # A keycode listed in BOTH crossing and start sets drives the single-key
@@ -214,8 +210,7 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None,
                 extras.append(TriggerListener(
                     end_device, _end_handlers(on_end, trig["end_keycodes"]),
                     debounce_ms=debounce_ms, grab=False,
-                    on_lost=_lost("End-race key device lost — its end key "
-                                  "no longer ends the race")))
+                    on_lost=on_end_lost))
             except TriggerError as exc:
                 if logger:
                     logger.warning("trigger", "end_evdev_fallback",
@@ -236,8 +231,7 @@ def build_trigger(config, on_crossing, on_start, on_end=None, logger=None,
             primary = TriggerListener(
                 device, handlers,
                 debounce_ms=debounce_ms, grab=False,
-                on_lost=_lost("Timing device lost — button presses are NOT "
-                              "being recorded"))
+                on_lost=on_lost)
         except TriggerError as exc:
             if logger:
                 logger.warning("trigger", "evdev_fallback", reason=str(exc))
@@ -326,6 +320,7 @@ def main(argv=None) -> int:
     bridge.scratch_changed.connect(win.on_scratch_changed)
     bridge.warning.connect(win._show_toast)
     bridge.trigger_lost.connect(win.on_trigger_lost)
+    bridge.end_device_lost.connect(win.on_end_device_lost)
     for message in config.warnings:
         logger.warning("config", "override_dropped", detail=message)
         win._show_toast(message, timeout_ms=0)
@@ -352,12 +347,17 @@ def main(argv=None) -> int:
     def _end(t_press, code, suspect=False):
         bridge.end.emit(t_press, int(code))
 
-    def _trigger_lost(message):
-        logger.error("trigger", "device_lost", detail=message)
-        bridge.trigger_lost.emit(message)
+    def _trigger_lost(reason):
+        logger.error("trigger", "device_lost", detail=reason)
+        bridge.trigger_lost.emit(reason)
+
+    def _end_device_lost(reason):
+        logger.error("trigger", "end_device_lost", detail=reason)
+        bridge.end_device_lost.emit(reason)
 
     listeners, fallback, extra_listeners = build_trigger(
-        config, _crossing, _start, _end, logger, on_lost=_trigger_lost)
+        config, _crossing, _start, _end, logger, on_lost=_trigger_lost,
+        on_end_lost=_end_device_lost)
     # With an evdev timing device present, the Qt start/crossing fallback is
     # disabled: its time.monotonic() timestamp is not the kernel one (§5.3).
     win.evdev_active = listeners is not None

@@ -14,6 +14,7 @@ during a race (§7.5).
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import time
 
 from PySide6.QtCore import QTimer, Qt, Signal
@@ -678,11 +679,12 @@ class MainWindow(QMainWindow):
                 t_press, name=race.name,
                 race_no=None if is_unlisted else race.race_no,
                 heat_no=None if is_unlisted else race.heat_no)
-        except (CalibrationError, RaceStateError) as exc:
+        except (CalibrationError, RaceStateError, sqlite3.Error) as exc:
             # start_race refuses (calibration mismatch, already running, or a
-            # prior race never ended). Surface it without a modal (§7.5) and
+            # prior race never ended) or the race row could not be written. Surface it without a modal (§7.5) and
             # fall back to IDLE, exactly as the pre-Session code disarmed.
-            self._show_toast(str(exc))
+            self._show_toast(f"Race NOT started: {exc}"
+                             if isinstance(exc, sqlite3.Error) else str(exc))
             self.session.disarm()
             self._recompute_state()
             return
@@ -1072,6 +1074,14 @@ class MainWindow(QMainWindow):
             "race can be resumed. F12 still ends the race.")
         self.banner_host.add_banner(self._trigger_banner)
         self.ready.set_checks(self._pre_race_checks())
+
+    def on_end_device_lost(self, reason: str) -> None:
+        """The separate end-key device died; timing is unaffected. Qt's F12 was
+        silenced in favour of that device, so hand F12 back to it."""
+        self.end_evdev_active = False
+        self._show_toast(f"End-key device lost ({reason}). Crossings are still "
+                         "recorded; end the race with F12 on another keyboard "
+                         "or the F12 button on screen.", timeout_ms=0)
 
     # ----------------------------------------------------------------- resume
     def offer_resume(self, race_id: int) -> None:

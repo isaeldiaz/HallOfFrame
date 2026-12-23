@@ -1,6 +1,7 @@
 """Trigger health on the Ready screen: evdev, Qt-key fallback, device lost."""
 from __future__ import annotations
 
+import sqlite3
 from unittest import mock
 
 import pytest
@@ -112,6 +113,27 @@ def test_race_can_be_ended_after_trigger_lost(env, end_device):
     assert not env.controller.running
     assert env.win._last_state is AppState.RACE_OVER
     assert banner.isVisible()
+
+
+def test_end_device_lost_returns_f12_to_qt_without_a_timing_alarm(env):
+    env.win.end_evdev_active = True
+    _start_race(env)
+    env.win.on_end_device_lost("No such device")
+    assert _trigger_banners(env) == []
+    assert env.win.trigger_lost is None
+    QTest.keyClick(env.win, Qt.Key_F12)
+    assert not env.controller.running
+
+
+def test_database_error_at_start_disarms_and_is_shown(env):
+    env.win.evdev_active = True
+    env.win._arm_start()
+    env.storage.create_race = mock.Mock(side_effect=sqlite3.OperationalError("disk full"))
+    env.win._show_toast = mock.Mock()
+    env.win.on_evdev_start(1000.0)
+    assert "disk full" in env.win._show_toast.call_args[0][0]
+    assert not env.controller.running
+    assert env.win._last_state is not AppState.ARMED
 
 
 def test_end_cap_click_works_with_an_end_listener(env):
