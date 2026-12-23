@@ -603,6 +603,20 @@ class TestReviewScreen(unittest.TestCase):
                       "one step off the press frame must read +1")
         self.assertIn("(press ", screen.offset_lbl.text())
 
+    def test_start_time_edit_keeps_the_press_time_of_a_resumed_race(self):
+        # After a reconstructed resume the press time is a wall-clock difference;
+        # the edit shifts both ends of it.
+        race = self.storage.get_race(self.race_id)
+        self.storage.mark_race_reconstructed(self.race_id, -50.0)
+        screen = self.review()
+        before = screen._caption()
+        hh, mm, ss = (int(p) for p in screen.start_edit.text().split(":"))
+        screen.start_edit.setText(f"{(hh + 1) % 24:02d}:{mm:02d}:{ss:02d}")
+        screen._save_start_time()
+        self.assertNotEqual(self.storage.get_race(self.race_id)["t0_wall"],
+                            race["t0_wall"])
+        self.assertEqual(screen._caption(), before)
+
     def test_time_edit_then_enter_keeps_focus_in_the_next_bow(self):
         # A real time edit triggers refresh_time -> _rebuild, which must not drop
         # the focus the advance just placed in the next crossing's bow field
