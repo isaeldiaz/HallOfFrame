@@ -1,12 +1,21 @@
 """Offline Norwegian ASR suggestions (spec §13.3.4): whisper.cpp over the race WAV,
-spoken numbers → ``capture.bow_suggested``. Never writes the bow number itself."""
+spoken numbers → ``capture.bow_suggested``. Never writes the bow number itself.
+
+The recording is cut at its pauses and each piece transcribed on its own: over a
+whole race whisper drops and merges isolated numbers, and its word times are
+seconds off."""
 from __future__ import annotations
 
+import array
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import threading
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -50,98 +59,149 @@ def word_to_digits(raw: str) -> str | None:
     return None
 
 
-@dataclass(frozen=True)
-class Word:
-    text: str
-    start_s: float
-    end_s: float
-    p: float
+def _below_100(words: list[str], i: int) -> tuple[int, int] | None:
+    """(value, next index) of the number word(s) at *i*: "tjue en", "fjorten"."""
+    if i >= len(words):
+        return None
+    if words[i] in TENS and i + 1 < len(words) and UNITS.get(words[i + 1], 0):
+        return TENS[words[i]] + UNITS[words[i + 1]], i + 2
+    digits = word_to_digits(words[i])
+    if digits is None or words[i].isdigit() or int(digits) >= 100:
+        return None
+    return int(digits), i + 1
+
+
+def _number_at(words: list[str], i: int) -> tuple[str, int] | None:
+    """(digits, next index) of the spoken or written number starting at *i*."""
+    hundreds = 0
+    if words[i] == "hundre":
+        hundreds, i = 1, i + 1
+    elif UNITS.get(words[i], 0) and words[i + 1:i + 2] == ["hundre"]:
+        hundreds, i = UNITS[words[i]], i + 2
+    if hundreds:
+        rest = _below_100(words, i + 1 if words[i:i + 1] == ["og"] else i)
+        value, i = rest if rest is not None else (0, i)
+        return str(hundreds * 100 + value), i
+    small = _below_100(words, i)
+    if small is not None:
+        return str(small[0]), small[1]
+    digits = word_to_digits(words[i])
+    return None if digits is None else (digits, i + 1)
+
+
+def numbers_in(text: str, max_digits: int = MAX_DIGITS) -> list[str]:
+    """The bow numbers in one piece of speech, usually exactly one.
+
+    Neighbouring digits belong to one bow ("en, fire." → 14). A number of ten or
+    more is complete, so what follows is the next bow ("fjorten, sju"), as is
+    anything after another word. A value longer than *max_digits* is a whisper
+    repetition loop and is dropped."""
+    words = [w for w in map(clean_word, re.split(r"[\W_]+", text)) if w]
+    values, current, last, i = [], "", "", 0
+    while i < len(words):
+        number = _number_at(words, i)
+        if number is None:
+            values.append(current)
+            current, last, i = "", "", i + 1
+        else:
+            digits, i = number
+            if len(last) > 1:
+                if digits == last:
+                    continue    # "21, 21." is whisper repeating itself
+                values.append(current)
+                current = ""
+            current += digits
+            last = digits
+    values.append(current)
+    return [v for v in values if 0 < len(v) <= max_digits]
 
 
 @dataclass(frozen=True)
 class Utterance:
     value: str
-    start_s: float
-    end_s: float
-    p_min: float
+    start_s: float      # start of its piece of speech, WAV seconds
 
 
-def _join(pieces: list[str]) -> str:
-    """Join token texts. One letter's UTF-8 bytes can be split between tokens;
-    the runner keeps such bytes as surrogates, so they decode once joined."""
-    data = "".join(pieces).encode("utf-8", "surrogateescape")
-    return data.decode("utf-8", "replace").strip()
+# --- cutting at pauses ----------------------------------------------------
+_FRAME_S = 0.02
+_ABOVE_FLOOR_DB = 6.0       # speech is this much above the background
+_MIN_SPEECH_S = 0.12
+_PAD_S = (0.3, 0.4)         # kept before / after each piece
+_MIN_CLIP_S = 1.1           # whisper refuses anything shorter than a second
 
 
-def parse_whisper_json(obj: dict) -> list[Word]:
-    """Words with times from whisper.cpp ``--output-json-full``.
+def _frame_levels(wav: wave.Wave_read) -> list[float]:
+    """Level (dB) per 20 ms frame, of the sample-to-sample difference: that damps
+    wind and engine rumble. ``sumprod`` keeps an hour of audio to a few seconds."""
+    size = round(wav.getframerate() * _FRAME_S)
+    levels = []
+    while True:
+        x = array.array("h", wav.readframes(size))
+        if len(x) < size:
+            return levels
+        energy = (2 * math.sumprod(x, x) - 2 * math.sumprod(x[1:], x[:-1])
+                  - x[0] ** 2 - x[-1] ** 2)
+        levels.append(10 * math.log10(energy / size + 1))
 
-    A token starting with a space begins a new word; others continue it
-    (" fjor" + "ten"). A token without its own offsets takes the segment's."""
-    words: list[Word] = []
-    for seg in obj["transcription"]:
-        seg_off = seg["offsets"]
-        if not seg.get("tokens"):
-            words += [Word(text, seg_off["from"] / 1000, seg_off["to"] / 1000, 1.0)
-                      for text in _join([seg["text"]]).split()]
+
+def find_speech(path: Path, gap_s: float) -> list[tuple[float, float]]:
+    """(start, end) seconds of every sound louder than the background; sounds no
+    more than *gap_s* apart are one piece."""
+    with wave.open(str(path), "rb") as wav:
+        levels = _frame_levels(wav)
+    if not levels:
+        return []
+    smooth = [sum(part) / len(part) for part in
+              (levels[max(0, i - 2):i + 3] for i in range(len(levels)))]
+    # The quietest fifth is background; at least 10 dB so digital silence works.
+    threshold = max(sorted(smooth)[len(smooth) // 5], 10.0) + _ABOVE_FLOOR_DB
+    pieces: list[list[float]] = []
+    for i, level in enumerate(smooth):
+        if level <= threshold:
             continue
-        groups: list[list[dict]] = []
-        for tok in seg["tokens"]:
-            if tok["text"].startswith("[_"):
-                continue
-            if groups and not tok["text"].startswith(" "):
-                groups[-1].append(tok)
-            else:
-                groups.append([tok])
-        for toks in groups:
-            words.append(Word(
-                _join([t["text"] for t in toks]),
-                toks[0].get("offsets", seg_off)["from"] / 1000,
-                toks[-1].get("offsets", seg_off)["to"] / 1000,
-                min(t.get("p", 1.0) for t in toks)))
-    return sorted(words, key=lambda w: w.start_s)
+        t = i * _FRAME_S
+        if pieces and t - pieces[-1][1] <= gap_s:
+            pieces[-1][1] = t
+        else:
+            pieces.append([t, t])
+    return [(a, b) for a, b in pieces if b - a >= _MIN_SPEECH_S]
 
 
-def group_utterances(words: list[Word], gap_s: float,
-                     max_digits: int = MAX_DIGITS) -> list[Utterance]:
-    """Runs of number words no more than *gap_s* apart, one bow number each.
-
-    Digits concatenate ("en fire" → 14) except tens + unit ("tjue en" → 21).
-    Any other word ends the run; bare punctuation does not. A value longer than
-    *max_digits* is a whisper repetition loop and is dropped."""
-    runs: list[list[Word]] = []
-    split = True
-    for word in words:
-        if not clean_word(word.text):
-            continue
-        if word_to_digits(word.text) is None:
-            split = True
-            continue
-        if split or word.start_s - runs[-1][-1].end_s > gap_s:
-            runs.append([])
-        runs[-1].append(word)
-        split = False
-
-    out = []
-    for run in runs:
-        value, prev = "", ""
-        for word in run:
-            clean = clean_word(word.text)
-            if prev in TENS and UNITS.get(clean, 0):
-                value = value[:-1] + str(UNITS[clean])
-            else:
-                value += word_to_digits(clean)
-            prev = clean
-        if len(value) <= max_digits:
-            out.append(Utterance(value, run[0].start_s, run[-1].end_s,
-                                 min(w.p for w in run)))
-    return out
+def write_clips(path: Path, pieces: list[tuple[float, float]], out_dir: Path) -> list[Path]:
+    """One WAV per piece, padded, in order."""
+    clips = []
+    with wave.open(str(path), "rb") as wav:
+        rate, total = wav.getframerate(), wav.getnframes()
+        for n, (start_s, end_s) in enumerate(pieces):
+            first = max(0, round((start_s - _PAD_S[0]) * rate))
+            last = min(total, round((end_s + _PAD_S[1]) * rate))
+            wav.setpos(first)
+            pcm = wav.readframes(last - first)
+            clip = out_dir / f"{n:04d}.wav"
+            with wave.open(str(clip), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(rate)
+                out.writeframes(pcm.ljust(round(_MIN_CLIP_S * rate) * 2, b"\0"))
+            clips.append(clip)
+    return clips
 
 
 # --- whisper-cli ----------------------------------------------------------
-def build_command(whisper_cli: str, model: Path, wav: Path, out_base: Path) -> list[str]:
-    return [whisper_cli, "-m", str(model), "-f", str(wav), "-l", "no", "-t", "1",
-            "-ojf", "-of", str(out_base), "-np", "--prompt", PROMPT]
+def build_command(whisper_cli: str, model: Path, clips: list[Path]) -> list[str]:
+    """One run (one model load) over every clip; writes ``<clip>.json`` beside each."""
+    cmd = [whisper_cli, "-m", str(model), "-l", "no", "-t", "1", "-oj", "-np",
+           "--prompt", PROMPT]
+    for clip in clips:
+        cmd += ["-f", str(clip), "-of", str(clip.with_suffix(""))]
+    return cmd
+
+
+def read_text(clip: Path) -> str:
+    """What whisper heard in *clip*. Raises OSError/ValueError without a result."""
+    obj = json.loads(clip.with_suffix(".json").read_text(encoding="utf-8",
+                                                         errors="replace"))
+    return " ".join(seg["text"].strip() for seg in obj["transcription"])
 
 
 def model_path(voice: dict, data_root: Path) -> Path:
@@ -152,14 +212,8 @@ def model_path(voice: dict, data_root: Path) -> Path:
     return data_root / "models" / f"ggml-nb-whisper-{model}.bin"
 
 
-@dataclass
-class RunResult:
-    json_text: str | None
-    error: str | None
-
-
 class Runner(Protocol):
-    def run(self, cmd: list[str], out_base: Path, timeout_s: float) -> RunResult: ...
+    def run(self, cmd: list[str], timeout_s: float) -> str | None: ...
     def cancel(self) -> None: ...
 
 
@@ -171,43 +225,36 @@ class SubprocessRunner:
         self._proc: subprocess.Popen | None = None
         self._cancelled = False
 
-    def run(self, cmd: list[str], out_base: Path, timeout_s: float) -> RunResult:
+    def run(self, cmd: list[str], timeout_s: float) -> str | None:
+        """Run to completion; None on success, else a one-line reason."""
         if shutil.which(cmd[0]) is None:
-            return RunResult(None, f"{cmd[0]} not found")
-        out = out_base.with_suffix(".json")
+            return f"{cmd[0]} not found"
         # POSIX only: there nice execs the command, so kill() reaches whisper-cli.
         # Git Bash's nice on Windows starts a child that would outlive it.
         prefix = (["nice", "-n", "19"]
                   if os.name == "posix" and shutil.which("nice") else [])
         try:
-            # whisper-cli can exit 0 without writing: never read an older run's file.
-            out.unlink(missing_ok=True)
             with self._lock:
                 self._cancelled = False
                 proc = self._proc = subprocess.Popen(
                     prefix + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                     encoding="utf-8", errors="replace")
         except OSError as exc:
-            return RunResult(None, str(exc))
+            return str(exc)
         try:
             _, err = proc.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()
-            return RunResult(None, "timed out")
+            return "timed out"
         finally:
             with self._lock:
                 self._proc = None
         if self._cancelled:
-            return RunResult(None, "cancelled")
+            return "cancelled"
         if proc.returncode != 0:
-            return RunResult(None, err[-300:].strip()
-                             or f"{cmd[0]} exited {proc.returncode}")
-        try:
-            return RunResult(out.read_text(encoding="utf-8", errors="surrogateescape"),
-                             None)
-        except OSError:
-            return RunResult(None, err[-300:].strip() or "no whisper output")
+            return err[-300:].strip() or f"{cmd[0]} exited {proc.returncode}"
+        return None
 
     def cancel(self) -> None:
         with self._lock:
@@ -243,6 +290,7 @@ class Transcriber:
         self.timeout_s = timeout_s
         self.data_root = data_root
         self.logger = logger
+        self._cancelled = threading.Event()
 
     @classmethod
     def from_config(cls, config, storage, runner=None, logger=None) -> "Transcriber":
@@ -256,6 +304,7 @@ class Transcriber:
 
     def run(self, race_id: int) -> TranscribeResult:
         """Transcribe one race and store the suggestions. Never raises."""
+        self._cancelled.clear()
         try:
             result = self._run(race_id)
         except Exception as exc:
@@ -280,17 +329,30 @@ class Transcriber:
             return err("audio file missing")
         if not self.model.exists():
             return err(f"model not found: {self.model}")
-        out_base = wav.with_name("asr")
-        res = self.runner.run(
-            build_command(self.whisper_cli, self.model, wav, out_base),
-            out_base, self.timeout_s)
-        if res.json_text is None:
-            return err(res.error or "no whisper output")
-        try:
-            words = parse_whisper_json(json.loads(res.json_text))
-        except (ValueError, TypeError, KeyError, AttributeError):
-            return err("unreadable whisper output")
-        utterances = group_utterances(words, self.gap_s)
+        pieces = find_speech(wav, self.gap_s)
+        # Fresh directory per run: an older result can never be read by mistake.
+        with tempfile.TemporaryDirectory(prefix="hof-asr-",
+                                         ignore_cleanup_errors=True) as tmp:
+            clips = write_clips(wav, pieces, Path(tmp))
+            if self._cancelled.is_set():
+                return err("cancelled")
+            if clips:
+                error = self.runner.run(
+                    build_command(self.whisper_cli, self.model, clips), self.timeout_s)
+                if error is not None:
+                    return err(error)
+            try:
+                texts = [read_text(clip) for clip in clips]
+            except (OSError, ValueError, TypeError, KeyError):
+                return err("unreadable whisper output")
+        # The raw record, for checking what was heard against the recording.
+        wav.with_name("asr.json").write_text(json.dumps(
+            [{"start_s": round(start, 2), "end_s": round(end, 2), "text": text}
+             for (start, end), text in zip(pieces, texts)],
+            ensure_ascii=False, indent=1), encoding="utf-8")
+        utterances = [Utterance(value, start)
+                      for (start, _end), text in zip(pieces, texts)
+                      for value in numbers_in(text)]
         offset = race["audio_t0_offset_s"]
         if offset is not None:
             # Audio second s is gun time s + offset; below zero is pre-gun chatter.
@@ -302,4 +364,5 @@ class Transcriber:
         return TranscribeResult(race_id, count, utterances, None)
 
     def cancel(self) -> None:
+        self._cancelled.set()
         self.runner.cancel()

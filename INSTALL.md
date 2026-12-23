@@ -109,11 +109,13 @@ Verify, speaking a few numbers in Norwegian:
 arecord -D default -f S16_LE -r 16000 -c 1 -d 10 /tmp/t.wav
 time nice -n 19 ~/regatta/whisper.cpp/build/bin/whisper-cli \
     -m "$DATA_ROOT/models/ggml-nb-whisper-base.bin" -f /tmp/t.wav -l no -t 1 \
-    -ojf -of /tmp/t -np
-grep -c '"offsets"' /tmp/t.json     # must not be 0
+    -oj -of /tmp/t -np
+grep '"text"' /tmp/t.json           # the numbers you said
 ```
 
-Scale the time to your longest race and keep it under `transcribe_timeout_s`.
+The app runs whisper once per spoken number, each costing about as long as this
+test. Numbers in your longest race × that time must stay under
+`transcribe_timeout_s`.
 
 Optional, for the CPU governor in §7:
 

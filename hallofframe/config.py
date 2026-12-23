@@ -107,8 +107,8 @@ DEFAULTS: dict[str, Any] = {
         "transcribe": False,
         "model": "base",       # NB-Whisper ggml name tiny|base|small, or a path to a .bin
         "whisper_cli": "whisper-cli",  # name on PATH or absolute path
-        "utterance_gap_s": 0.4,        # a longer silence starts the next bow number
-        "transcribe_timeout_s": 600,
+        "utterance_gap_s": 0.6,        # a longer pause starts the next bow number
+        "transcribe_timeout_s": 1800,
         "transcribe_before_s": 1.0,    # unused since §13.3.4 (whole-race transcription)
         "transcribe_after_s": 4.0,     # unused, as above
     },

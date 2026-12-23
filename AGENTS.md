@@ -58,10 +58,12 @@ hallofframe/
   framestore.py      Gun-indexed frame files: `frames/{t_ms:08d}.jpg`, one per
                      t_ms per race; `FrameStore.save`/`nearest`. Replaces the old
                      per-crossing `captures/` writer and `archive.py` (removed).
-  asr.py             Speech-to-text bow suggestions (§13.3.4): number words,
-                     whisper.cpp JSON → utterances → `capture.bow_suggested`;
+  asr.py             Speech-to-text bow suggestions (§13.3.4): cuts the WAV at
+                     pauses, whisper.cpp per piece, number words →
+                     `capture.bow_suggested`;
                      `Transcriber` with an injectable `Runner`. Qt-free.
-  render/            `csv.py`, `clipboard.py`, `html.py`; one `page()` HTML
+  render/            `clipboard.py`, `html.py` (and `csv.py`, used only by the
+                     soak tool: the app has no CSV export); one `page()` HTML
                      skeleton + shared `CSS`; `finish_order`/`published_elapsed`
                      in `__init__` are the shared crossing rules.
   web.py             SEPARATE-PROCESS HTTP results server (own read-only SQLite
@@ -189,7 +191,9 @@ tests/               pytest suites (controller, export, framebuffer, mjpeg).
   they may name different devices); use `pulse` for the PipeWire default or
   `plughw:CARD=…` to pin a specific device.
 
-- **ASR (§13.3.4)**: only with `[voice] transcribe`; `T`/`A` in REVIEW. The k-th
+- **ASR (§13.3.4)**: only with `[voice] transcribe`; `T`/`A` in REVIEW. Do not go
+  back to whisper over the whole WAV or its word timestamps: measured, unusable
+  (spec §13.3.4). The k-th
   number heard → the k-th live crossing by `sequence`, written only to
   `bow_suggested` by `set_bow_suggestions` (no `_touch`: not published, not
   exported). `Transcription` (owned by `MainWindow`) runs one daemon thread;

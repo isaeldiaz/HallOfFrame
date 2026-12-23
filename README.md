@@ -24,7 +24,8 @@ keys on the laptop to record boat crossing times.
 - Crossing lists are always **fastest first** (spec §13.2) on the Race and
   Review screens; the order is fixed, not configurable.
 - Latency calibration (water mode vs. screen mode).
-- CSV export, a whole-database HTML results page (`D`, photos included).
+- Copy a race's results to the clipboard for Excel; a whole-database HTML results
+  page (`D`, photos included).
 - A separate-process live results **web server** with per-crossing frames and
   per-race "Copy as Excel" (see [Live results](#live-results-web-server)).
 - `F1` About / diagnostics screen: version, environment, paths, key reference,

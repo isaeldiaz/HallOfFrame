@@ -24,4 +24,5 @@
 14-17 note: one commit. Beyond the sheets: the old `asr.json` is deleted before each run; undecodable bytes are kept until tokens are joined; `nice` only on POSIX.
 18-19 fb4c942 18 tests (tests/test_review_asr.py, tests/test_session.py, tests/test_controller_scratch.py) 803 passed, 4 slow passed (Windows) OK
 18-19 note: deviates from the sheets after the pre-R3 refactor. The suggestion is a "heard N" label under the bow field (a column did not fit the 700 px panel); results update rows in place instead of `load_captures()`; the thread lives in `ui/transcription.py`, owned by MainWindow and stopped on quit; the toast warns when numbers and crossings differ.
-20 docs. Manual test is T16 (T15 is reserved by sheet 27). Real whisper-cli not run yet.
+20 docs. Manual test is T16 (T15 is reserved by sheet 27).
+14-17 rework: real whisper-cli b5907 + nb-whisper-base on synthetic Norwegian speech (Piper, 14 bows x 4 recordings): sheets 15-17 as written (token times, gap grouping) matched 3/56; cutting at pauses first matched 56/56, and 14/14 with a horn just before each number. A louder horn over the number: 0/14. Sheets 15-17 are superseded by `asr.py`. 823 passed, 4 slow passed (Windows).

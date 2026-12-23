@@ -146,8 +146,8 @@ def test_machine_written_files_are_written_atomically(config, data_root, monkeyp
 def test_voice_defaults_include_asr_keys(config):
     voice = config().section("voice")
     assert voice["whisper_cli"] == "whisper-cli"
-    assert voice["utterance_gap_s"] == 0.4
-    assert voice["transcribe_timeout_s"] == 600
+    assert voice["utterance_gap_s"] == 0.6
+    assert voice["transcribe_timeout_s"] == 1800
 
 
 @pytest.mark.parametrize("line", ["utterance_gap_s = 0", "transcribe_timeout_s = -1",

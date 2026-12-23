@@ -1,7 +1,8 @@
 """Deterministic test doubles for the Phase 0 injection seams (step 0.4)."""
 from __future__ import annotations
 
-from hallofframe.asr import RunResult
+import json
+from pathlib import Path
 
 
 class _Scheduled:
@@ -61,17 +62,23 @@ class FakeClock:
 
 
 class FakeRunner:
-    """Stands in for whisper-cli: returns canned JSON text (or an error)."""
+    """Stands in for whisper-cli: "hears" ``texts[k]`` in the k-th clip."""
 
-    def __init__(self, json_text, error=None):
-        self.json_text = json_text
+    def __init__(self, texts=(), error=None):
+        self.texts = list(texts)
         self.error = error
         self.calls = []
         self.cancelled = False
 
-    def run(self, cmd, out_base, timeout_s):
-        self.calls.append((cmd, out_base, timeout_s))
-        return RunResult(self.json_text, self.error)
+    def run(self, cmd, timeout_s):
+        self.calls.append(cmd)
+        if self.error is not None:
+            return self.error
+        outs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-of"]
+        for out, text in zip(outs, self.texts):
+            Path(out + ".json").write_text(
+                json.dumps({"transcription": [{"text": " " + text}]}), encoding="utf-8")
+        return None
 
     def cancel(self):
         self.cancelled = True

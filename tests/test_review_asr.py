@@ -1,7 +1,6 @@
 """Transcribe (T) and Accept (A) in review (spec §13.3.4)."""
 from __future__ import annotations
 
-import json
 import threading
 import time
 from types import SimpleNamespace
@@ -14,29 +13,26 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from fakes import FakeRunner
-from hallofframe.asr import RunResult, TranscribeResult
+from hallofframe.asr import TranscribeResult
 from hallofframe.ui import styles
 from hallofframe.ui.state import AppState
-from test_asr import CANNED
-from test_audio import write_tone_wav
+from test_asr import write_bursts
 
 pytestmark = pytest.mark.qt
 
-THREE = {"transcription": CANNED["transcription"][:3]}   # 14, 7, 21
+THREE = ["Fjorten.", "sju", "to en"]   # 14, 7, 21
 
 
 class HeldRunner(FakeRunner):
     """Runs until released or cancelled, like a real whisper-cli."""
 
-    def __init__(self, json_text=json.dumps(THREE)):
-        super().__init__(json_text)
+    def __init__(self, texts=THREE):
+        super().__init__(texts)
         self.release = threading.Event()
 
-    def run(self, cmd, out_base, timeout_s):
-        self.calls.append(cmd)
+    def run(self, cmd, timeout_s):
         self.release.wait(10)
-        return RunResult(None, "cancelled") if self.cancelled else RunResult(
-            self.json_text, None)
+        return "cancelled" if self.cancelled else super().run(cmd, timeout_s)
 
     def cancel(self):
         super().cancel()
@@ -50,10 +46,10 @@ def review(main_window_env, data_root, storage):
     Three crossings; ``env.db()`` lists (bow_number, bow_source, bow_suggested)."""
     held = []
 
-    def make(runner=None, audio=True, transcribe=True, before_open=None):
+    def make(runner=None, audio=True, transcribe=True, before_open=None, spoken=3):
         wav = data_root / "races" / "0001_R" / "audio.wav"
         wav.parent.mkdir(parents=True)
-        write_tone_wav(wav, total_s=5.0, burst=(1.5, 1.7))
+        write_bursts(wav, [1.0 + 1.5 * n for n in range(spoken)])
         model = data_root / "models" / "ggml-nb-whisper-base.bin"
         model.parent.mkdir()
         model.touch()
@@ -73,7 +69,7 @@ def review(main_window_env, data_root, storage):
                               voice={"enabled": True, "transcribe": transcribe},
                               trigger={"device_path": ""})
         env.ids = ids
-        env.runner = runner or FakeRunner(json.dumps(THREE))
+        env.runner = runner or FakeRunner(THREE)
         if transcribe:
             env.win._transcription._transcriber.runner = env.runner
             held.append(env.runner)
@@ -128,7 +124,7 @@ def test_transcribe_fills_suggestions_and_never_a_bow(review):
 
 
 def test_count_mismatch_warns_that_suggestions_may_be_shifted(review):
-    env = review(FakeRunner(json.dumps(CANNED)))   # four numbers, three crossings
+    env = review(FakeRunner([*THREE, "tre"]), spoken=4)   # three crossings
     env.screen.transcribe()
     env.wait()
     assert len(env.notes) == 1
@@ -163,7 +159,7 @@ def test_unavailable_without_audio_or_while_racing(review):
 
 
 def test_failure_is_shown_and_can_be_retried(review):
-    env = review(FakeRunner(None, "timed out"))
+    env = review(FakeRunner(error="timed out"))
     env.screen.transcribe()
     env.wait()
     assert env.notes == ["Transcription failed: timed out"]

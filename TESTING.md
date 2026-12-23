@@ -328,10 +328,9 @@ nothing about N4.
 ### T9 — Export
 
 **Proves:** F6, spec §6.8.
-**Pass:** CSV has exactly the columns listed in §6.8, in that order;
-`elapsed_formatted` renders as `M:SS.cc` with two decimals; `elapsed_source` is
-one of `press`/`frame`/`manual`; soft-deleted rows are excluded; the file opens
-in a spreadsheet with no quoting damage to a bow number like `07`.
+**Pass:** the copied table pastes into Excel with the columns listed in §6.8;
+times render as `M:SS.cc`; the time source is one of `press`/`frame`/`manual`;
+soft-deleted rows are excluded; a bow number like `07` keeps its zero.
 
 The `D` HTML export passes when the generated page (written into the data root)
 shows one card per crossing with the captured frame, grouped by race and ordered
@@ -388,7 +387,8 @@ the next row, stopping at the last; `SELECT sequence, bow_number, bow_suggested,
 bow_source FROM capture` shows `asr` only on accepted rows. Skip calling one
 crossing: the toast warns that suggestions may be shifted. Press `T` again and
 quit: `pgrep whisper-cli` finds nothing. Record accuracy and run time per minute
-of audio in `reports/`.
+of audio in `reports/`. `races/<id>_<name>/asr.json` lists every piece of speech
+with its start time and what was heard.
 
 ---
 
@@ -618,7 +618,7 @@ daylight, the real trigger device.
    2 s and recovers, no modal dialog appears, and any triggers pressed during
    the outage are recorded as times with `image_flag='missing'`. Losing images
    is acceptable; losing a time is not.
-5. Export the CSV and check free space against the archive burn rate.
+5. Export the results (`D`) and check free space against the archive burn rate.
 
 Any failure at step 4 is a blocker for race day regardless of how T0–T10 went.
 

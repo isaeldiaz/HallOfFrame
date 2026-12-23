@@ -98,7 +98,7 @@ holds. See §6.5.
 | F3 | Every captured image is visible in the application alongside its associated elapsed time. |
 | F4 | The operator can annotate each capture with a bow/lane number after the fact. |
 | F5 | The operator can delete or correct an erroneous capture without disturbing the others. |
-| F6 | Results (times + image references) are exportable to CSV and as a whole-database HTML results page (photos included) via the `D` key. |
+| F6 | Results (times + image references) can be copied to the clipboard as a table for Excel, and exported as a whole-database HTML results page (photos included) via the `D` key. |
 | F7 | Frames around every crossing are saved once per race, named by time since the gun, so a crossing added or moved after the race can be matched to frames already on disk. |
 
 ### 2.2 Non-functional requirements
@@ -325,7 +325,7 @@ one. The application must therefore:
 
 1. Record which case applies as a per-race field (`start_mode`).
 2. Expose a configurable, measured `radio_delay_ms` applied to `t0` in the
-   radio case, and state in the UI and the CSV export that times carry that
+   radio case, and state in the UI and the results export that times carry that
    correction.
 3. **State plainly on the results export that N1's ±100 ms does not hold in the
    radio case.** Elapsed times remain correct *relative to each other* — which
@@ -557,7 +557,7 @@ hallofframe/
     web.py               # separate-process results server (own read-only DB)
     render/
         __init__.py      # format_elapsed/parse_elapsed/utc_iso/local_hms/flag_word
-        csv.py           # export_csv / export_all_csv
+        csv.py           # flat CSV, for tools/late_regatta_soak.py only (not in the app)
         clipboard.py     # clipboard_data
         html.py          # page() skeleton + build_all_html
     ui/
@@ -962,7 +962,7 @@ timestamps (§5) — it only removes the photographic half. Concretely:
 `start_race` skips the §8 calibration gate and sets `Δ = 0.0`, and
 `_handle_capture` skips scheduling deferred image selection, so every capture is
 recorded with `image_flag = "missing"` and no capture JPEGs or directories are
-written. CSV export is unchanged; the `image_file` column is simply empty. This
+written. The results export is unchanged, just without photos. This
 makes the system usable immediately and offline when the phone, cable or
 `iproxy` tunnel is unavailable.
 
@@ -1168,8 +1168,8 @@ SELECT COALESCE(MAX(sequence), 0) + 1 FROM capture WHERE race_id = ?;
 
 **including soft-deleted rows**, so numbers are never reused. Computing it from
 `COUNT(*) WHERE deleted = 0` — the obvious alternative — produces a *duplicate*
-sequence after any deletion, and since §6.8's CSV export is ordered by
-`sequence`, two crews would share a placing. That is F5 violated in the
+sequence after any deletion, and since equal times are
+ordered by `sequence` (§6.8), two crews could share a placing. That is F5 violated in the
 deliverable itself. `UNIQUE (race_id, sequence)` above makes the mistake fail
 loudly instead of silently.
 
@@ -1217,12 +1217,13 @@ resolution, fps, lens, `mean_frame_bytes` — lives in `calibration.json`, and t
 application computes `Δ` from that plus `reaction_offset_ms` out of
 `config.toml`. This also removes the `tomli-w` dependency.
 
-### 6.8 `render/` — CSV, clipboard and HTML export
+### 6.8 `render/` — clipboard and HTML export
 
-CSV columns:
-`position, bow_number, elapsed_seconds, elapsed_formatted, elapsed_source, wall_clock_utc, image_file, image_flag, notes`
+The app has no CSV export (decided 2026-12-23): results leave it by the clipboard
+or as HTML. The clipboard table has position, time, time source, bow number and
+notes, fastest first, and pastes into Excel.
 
-`elapsed_formatted` as `M:SS.cc` (e.g. `6:12.48`). Two decimal places
+Times are shown as `M:SS.cc` (e.g. `6:12.48`). Two decimal places
 throughout (10 ms resolution) — the tolerance is 100 ms, and the operator does
 not need finer resolution than centiseconds.
 
@@ -1289,7 +1290,7 @@ platform plugin.
 │                                      │  └───────────────────┘  │
 │                                      │  bow: [    ]  typed 3 / crossings 4  │
 ├──────────────────────────────────────┴─────────────────────────┤
-│ [Start Race]  [Calibrate]  [Export CSV]      Trigger: SPACE    │
+│ [Start Race]  [Calibrate]  [Copy results]    Trigger: SPACE    │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1466,8 +1467,8 @@ play_after_s = 5.0
 transcribe = false           # Transcribe (T) / Accept (A) in review; needs whisper.cpp + a model
 model = "base"               # NB-Whisper ggml name tiny|base|small, or a path to a .bin
 whisper_cli = "whisper-cli"  # name on PATH or absolute path
-utterance_gap_s = 0.4        # a longer silence starts the next bow number
-transcribe_timeout_s = 600
+utterance_gap_s = 0.6        # a longer pause starts the next bow number
+transcribe_timeout_s = 1800
 transcribe_before_s = 1.0    # unused: the whole race is transcribed
 transcribe_after_s = 4.0     # unused, as above
 ```
@@ -2381,8 +2382,12 @@ rows where the two disagree are highlighted at display time. ASR never writes
 `bow_number`, is never a precondition for export (§6.8), and the operator
 accepts or ignores each suggestion. The model is a new dependency, weighed
 against §2.2's start-up and reliability constraints. *(Implemented 2026-12-23,
-not yet tried on a real recording: `asr.py` runs `whisper-cli -l no -t 1 -ojf`
-under `nice -n 19`; numbers spoken before the gun are dropped; the k-th number
+tried on synthetic speech only: `asr.py` cuts the recording at its pauses and
+transcribes the pieces in one `whisper-cli -l no -t 1` run under `nice -n 19`.
+Over a whole race whisper dropped and merged isolated numbers and its word times
+were seconds off: 3 of 56 bows matched, against 56 of 56 when cut. A shortened
+audio context (`-ac`) is faster but garbles. A horn just before the number is
+harmless; one sounding over it is not. Numbers spoken before the gun are dropped; the k-th number
 goes to the k-th crossing by `sequence`, into `bow_suggested` only. `T`
 transcribes, `A` accepts as `bow_source='asr'`; both only in review. The toast
 warns when the count of numbers and crossings differ, because one missed or extra
