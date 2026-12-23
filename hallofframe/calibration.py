@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import write_atomic
 from .framebuffer import FrameBuffer
 from .mjpeg import Frame
 
@@ -229,7 +230,7 @@ def write_calibration(data_root: Path, latency_median_ms: float, latency_iqr_ms:
     # latency and reaction are measured separately; each write preserves the other
     if isinstance(existing, dict) and "reaction" in existing:
         cal["reaction"] = existing["reaction"]
-    path.write_text(json.dumps(cal, indent=2) + "\n")
+    write_atomic(path, json.dumps(cal, indent=2) + "\n")
     return path
 
 
@@ -349,7 +350,7 @@ def update_reaction(data_root, kind: str, stats: dict, samples_ms: list[float],
         "measured_at": measured_at or time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                     time.gmtime()),
     }
-    path.write_text(json.dumps(data, indent=2) + "\n")
+    write_atomic(path, json.dumps(data, indent=2) + "\n")
     return path
 
 

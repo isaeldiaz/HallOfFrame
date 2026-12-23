@@ -295,6 +295,9 @@ def main(argv=None) -> int:
     bridge.scratch_changed.connect(win.on_scratch_changed)
     bridge.warning.connect(win._show_toast)
     bridge.trigger_lost.connect(win.on_trigger_lost)
+    for message in config.warnings:
+        logger.warning("config", "override_dropped", detail=message)
+        win._show_toast(message, timeout_ms=0)
     # mixer runs once at start-up on the main thread, before any race
     for err in core["mixer_errors"]:
         logger.warning("audio", "mixer_failed", detail=err)

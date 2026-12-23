@@ -117,6 +117,7 @@ class Config:
     data: dict[str, Any]
     path: Path
     overrides: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)  # overrides dropped at load
 
     @property
     def settings_path(self) -> Path:
@@ -145,16 +146,34 @@ class Config:
         return merged
 
     def load_overrides(self) -> None:
-        """Read settings.json into ``self.overrides``; garbage is ignored."""
+        """Read settings.json into ``self.overrides``. A bad file or value is
+        dropped and noted in ``self.warnings``; it never blocks start-up."""
         overrides: dict[str, Any] = {}
+        self.warnings = []
+        path = self.settings_path
         try:
-            raw = json.loads(self.settings_path.read_text())
-        except (OSError, ValueError):
-            raw = None
-        if isinstance(raw, dict):
-            for section, values in raw.items():
-                if isinstance(section, str) and isinstance(values, dict):
-                    overrides[section] = values
+            raw = json.loads(path.read_text())
+            if not isinstance(raw, dict):
+                raise ValueError("not a JSON object")
+        except FileNotFoundError:
+            raw = {}
+        except (OSError, ValueError) as exc:
+            self.warnings.append(f"{path}: ignored ({exc})")
+            raw = {}
+        for section, values in raw.items():
+            if not isinstance(values, dict):
+                self.warnings.append(f"{path}: [{section}] ignored (not an object)")
+                continue
+            good = {}
+            for key, value in values.items():
+                try:
+                    _check_type(section, key, value, path)
+                    _validate({section: {key: value}}, path)
+                except ConfigError as exc:
+                    self.warnings.append(f"{exc} — setting ignored")
+                else:
+                    good[key] = value
+            overrides[section] = good
         self.overrides = overrides
 
     def write_overrides(self, section: str, values: dict[str, Any]) -> Path:
@@ -164,8 +183,35 @@ class Config:
         self.overrides.setdefault(section, {}).update(values)
         path = self.settings_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.overrides, indent=2, sort_keys=True) + "\n")
+        write_atomic(path, json.dumps(self.overrides, indent=2, sort_keys=True) + "\n")
         return path
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write *text* via a temp file and ``os.replace``, so a crash or a full
+    disk leaves the previous file intact."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _check_type(section: str, key: str, value: Any, path: Path) -> None:
+    """Raise when *value* is not the JSON type of the key's default. An unknown
+    section or key passes: nothing reads it."""
+    default = DEFAULTS.get(section, {}).get(key)
+    if default is None:
+        return
+    # bool is an int in Python, so it is compared separately from numbers.
+    if isinstance(default, (int, float)) and not isinstance(default, bool):
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    else:
+        ok = isinstance(value, type(default))
+    if not ok:
+        raise ConfigError(f"{path}: [{section}] {key} has the wrong type ({value!r})")
 
 
 def _validate(raw: dict[str, Any], path: Path) -> None:
@@ -190,7 +236,10 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
     if not cfg_path.exists():
         raise ConfigError(f"config file not found: {cfg_path}")
     with open(cfg_path, "rb") as fh:
-        raw = tomllib.load(fh)
+        try:
+            raw = tomllib.load(fh)
+        except ValueError as exc:  # TOMLDecodeError or a non-UTF-8 file
+            raise ConfigError(f"{cfg_path}: {exc}") from exc
     _validate(raw, cfg_path)
     cfg = Config(data=raw, path=cfg_path)
     # settings.json (calibration dialog output) overrides config.toml; the app never writes config.toml
