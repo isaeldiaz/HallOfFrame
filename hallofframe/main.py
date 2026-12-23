@@ -84,7 +84,7 @@ def route_controller_event(bridge, win, kind: str, payload: dict) -> None:
         bridge.warning.emit(payload["message"])
 
 
-def build_core(config):
+def build_core(config, logger=None):
     """Construct transport, reader, buffer, storage and controller.
     Returns a dict of the parts so headless tests can reuse it without Qt."""
     import time
@@ -123,7 +123,7 @@ def build_core(config):
     buffer = FrameBuffer(seconds=float(stream["buffer_seconds"]),
                          assumed_fps=assumed_fps)
 
-    controller = CaptureController(config, storage, buffer)
+    controller = CaptureController(config, storage, buffer, logger=logger)
 
     voice = config.section("voice")
     mixer_errors: list[str] = []
@@ -252,7 +252,7 @@ def main(argv=None) -> int:
                            event_name=config.event_name)
     logger.info("app", "start", version=__import__("hallofframe").__version__)
 
-    core = build_core(config)
+    core = build_core(config, logger)
     app = QApplication(sys.argv)
 
     from .trigger import TriggerListener
