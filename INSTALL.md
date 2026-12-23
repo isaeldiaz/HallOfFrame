@@ -76,7 +76,7 @@ What each one is for, so nothing here is cargo cult:
 | `usbutils` | audit item 3 | Provides `lsusb`. This is why the audit's `lsusb` printed nothing — the tool was simply absent. The runbook relies on `idevice_id`, so this is diagnostic convenience only. |
 | `sqlite3` | `TESTING.md` T6, §7 | The command-line shell. `TESTING.md` T6's crash-recovery check (`PRAGMA integrity_check`) is the **only** test of requirement N4, and `collect-diagnostics.sh` uses it for `db-tail.txt`. Ubuntu's base system has the *library* but not the CLI, so both would fail with `command not found` — and in the diagnostics script that message lands silently inside a redirect. |
 | `ffmpeg` | §12 step 1, App. B | `ffplay` for the transport smoke test — the gate that proves the USB path before any Python exists. |
-| `alsa-utils` | §13.3.4 | `arecord`/`aplay` for booth audio replay; optional, only with `[voice] enabled = true`. |
+| `alsa-utils` | §13.3.4 | `arecord`/`aplay` for booth audio replay; optional, only with `[voice] enabled = true`. Also `arecord -L`, `aplay -L` and `amixer` for Calibrate → Audio. |
 
 ### 2b. Offline speech-to-text (optional, spec §13.3.4)
 

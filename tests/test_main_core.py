@@ -72,3 +72,26 @@ def test_one_failing_shutdown_step_does_not_skip_the_rest():
     calls.transport.stop.assert_called_once()
     calls.logger.stop.assert_called_once()
     assert calls.logger.warning.call_count == 2
+
+
+def test_wall_clock_of_a_press_ignores_the_time_spent_queued(monkeypatch):
+    from hallofframe import controller as controller_mod
+    monkeypatch.setattr(controller_mod.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(controller_mod.time, "monotonic", lambda: 50.0)
+    assert controller_mod._wall_at(48.5) == 998.5
+    assert controller_mod._wall_at(50.1) == 1000.0     # never in the future
+    assert controller_mod._wall_at(-5000.0) == 1000.0  # not a press on this clock
+
+
+def test_late_writer_does_not_move_a_crossings_wall_clock(controller, storage):
+    import threading
+    import time
+    race = controller.start_race(time.monotonic())
+    gate = threading.Event()
+    controller.enqueue(lambda: gate.wait(5))
+    controller.record_crossing(time.monotonic())
+    pressed = time.time()
+    time.sleep(0.3)
+    gate.set()
+    controller._queue.join()
+    assert abs(storage.captures_for_race(race)[0]["t_press_wall"] - pressed) < 0.15

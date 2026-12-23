@@ -174,6 +174,8 @@ class MJPEGReader(threading.Thread):
         self._fps_times: list[float] = []
         self._fps_lock = threading.Lock()
         self.reconnect_count = 0
+        self.on_error: Callable[[str], None] | None = None
+        self._last_error: str | None = None
         # Ingest-latency diagnostics (§2): how long raw.read() blocks and how
         # stale frames are on arrival. Cheap, rolling, never per-frame logged.
         self._read_blocks_ms: list[float] = []
@@ -253,15 +255,29 @@ class MJPEGReader(threading.Thread):
                             buf, boundary,
                             lambda t, w, s, jpeg: self._on_frame(t, w, s, jpeg),
                             self.seq, require_len=self.require_content_length)
-            except Exception:
+            except Exception as exc:
                 # Every exception reaches the backoff, including those raised
                 # while reading response headers (§6.2 step 8).
                 self.reconnect_count += 1
+                self._report(exc)
             if not self._stop_event.is_set():
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 2.0)
 
+    def _report(self, exc: Exception) -> None:
+        """Tell ``on_error`` why the stream failed, once per distinct reason."""
+        # requests puts object addresses in its messages; they change every retry.
+        message = re.sub(r" at 0x[0-9a-fA-F]+", "", f"{type(exc).__name__}: {exc}")
+        if self.on_error is None or message == self._last_error:
+            return
+        self._last_error = message
+        try:
+            self.on_error(message)
+        except Exception:
+            pass  # reporting must not stop the reconnect loop
+
     def _on_frame(self, t_recv: float, t_wall: float, seq: int, jpeg: bytes) -> None:
+        self._last_error = None
         self._record_arrival()
         self._record_frame_age(time.monotonic() - t_recv)
         try:

@@ -18,9 +18,10 @@ def format_elapsed(elapsed_s: float) -> str:
     rounded to two decimal places of a second (100 ms tolerance, 10 ms
     resolution)."""
     cs = round(elapsed_s * 100.0)
-    minutes, rem = divmod(cs, 6000)
+    sign = "-" if cs < 0 else ""
+    minutes, rem = divmod(abs(cs), 6000)
     seconds, centis = divmod(rem, 100)
-    return f"{minutes}:{seconds:02d}.{centis:02d}"
+    return f"{sign}{minutes}:{seconds:02d}.{centis:02d}"
 
 
 def published_elapsed(capture) -> str:

@@ -106,6 +106,21 @@ class TestReviewScreen(unittest.TestCase):
         self.app.sendEvent(target, QKeyEvent(QEvent.KeyPress, key, modifier, text))
         self.app.processEvents()
 
+    def test_opens_on_the_top_row_and_counts_by_position(self):
+        first = self.storage.captures_for_race(self.race_id)[0]
+        slowest = max(c["elapsed_s"] for c in
+                      self.storage.captures_for_race(self.race_id))
+        self.storage.set_crossing_time(first["id"], slowest + 10.0)
+        screen = self.review()
+        self.assertEqual(screen._selected_seq, screen.list.sequences()[0])
+        self.assertNotEqual(screen._selected_seq, first["sequence"])
+        self.assertIn(">1</span>", screen.counter.text())
+
+    def test_unchanged_start_time_keeps_its_fraction(self):
+        before = self.storage.get_race(self.race_id)["t0_wall"]
+        self.review()._save_start_time()
+        self.assertEqual(self.storage.get_race(self.race_id)["t0_wall"], before)
+
     def bows(self):
         return {row["sequence"]: row["bow_number"]
                 for row in self.storage.captures_for_race(self.race_id)}

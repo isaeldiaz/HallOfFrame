@@ -114,6 +114,24 @@ class TestJpegEnd(unittest.TestCase):
     def test_not_soi(self):
         self.assertEqual(jpeg_end(bytearray(b"\x01\x02\x03"), 0), -1)
 
+class TestErrorReport(unittest.TestCase):
+    def test_each_distinct_reason_once_until_a_frame_arrives(self):
+        seen = []
+        reader = MJPEGReader("http://x", lambda frame: None)
+        reader.on_error = seen.append
+        reader._report(OSError("<Conn object at 0x7f01>: refused"))
+        reader._report(OSError("<Conn object at 0x7f02>: refused"))
+        reader._report(OSError("401"))
+        self.assertEqual(seen, ["OSError: <Conn object>: refused", "OSError: 401"])
+        reader._on_frame(0.0, 0.0, 1, b"")
+        reader._report(OSError("401"))
+        self.assertEqual(len(seen), 3)
+
+    def test_a_failing_callback_does_not_escape(self):
+        reader = MJPEGReader("http://x", lambda frame: None)
+        reader.on_error = lambda message: 1 / 0
+        reader._report(OSError("x"))
+
 
 if __name__ == "__main__":
     unittest.main()

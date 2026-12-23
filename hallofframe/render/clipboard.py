@@ -7,6 +7,14 @@ from ..storage import Storage
 from . import finish_order, format_elapsed, local_hms, row_value
 
 
+def _notes(capture) -> str:
+    """The notes, led by "approx." for a time measured after a reconstructed
+    resume (N4). Not the "~" of the web pages: Excel would read the time as text."""
+    parts = ["approx." if row_value(capture, "t0_reconstructed", 0) else "",
+             capture["notes"] or ""]
+    return " ".join(p for p in parts if p)
+
+
 def clipboard_data(storage: Storage, race_id: int,
                    include_heading: bool = True) -> tuple[str, str]:
     """Return (tab_separated, html_table) for pasting into Excel with formatting.
@@ -44,10 +52,10 @@ def clipboard_data(storage: Storage, race_id: int,
     for pos, c in enumerate(finish_order(captures), start=1):
         rows.append([
             str(pos),
-            format_elapsed(c["elapsed_s"]),  # no "~" mark here: pending decision
+            format_elapsed(c["elapsed_s"]),
             row_value(c, "elapsed_source", "press"),
             c["bow_number"] or "",
-            c["notes"] or "",
+            _notes(c),
         ])
 
     # Tabs/newlines inside a value (e.g. a multi-line note) would shift columns

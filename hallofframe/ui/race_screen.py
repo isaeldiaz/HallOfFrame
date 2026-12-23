@@ -224,6 +224,11 @@ class RaceScreen(QWidget):
         if self._running:
             self.focus_scratchpad()
 
+    def load_captures(self, rows: list[dict]) -> None:
+        """Replace the list, e.g. with what a resumed race already recorded."""
+        self.log.set_rows(rows)
+        self.set_count(self.log.count())
+
     def set_bows(self, bows: dict) -> None:
         """Push live bow numbers into the read-only crossing list."""
         self.log.refresh_bows(bows)

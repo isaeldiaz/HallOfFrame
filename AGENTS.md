@@ -73,10 +73,12 @@ hallofframe/
                      deferred photos (`/thumb/` cached thumbnails, `web-cache/`)
                      with an in-page viewer and play-sequence player. Run:
                      python -m hallofframe.web --config PATH.
-  config.py          config.toml load + defaults (never writes the file).
+  config.py          config.toml load + defaults (never writes the file), plus the
+                     settings.json overrides.
   log.py             Structured JSONL logging.
   calibration.py     Latency calibration helpers plus the single `Calibration`
-                     loader (the only place that reads the calibration file).
+                     loader (the only place that reads the calibration file) and the
+                     reaction run.
   session.py         Qt-free `Session` state machine (`Phase`, transitions,
                      `SessionError`), `derive_state()`, and the `KEYMAP`/
                      `KEYBAR_NOTE` key tables.
@@ -160,7 +162,11 @@ tests/               pytest suites (controller, export, framebuffer, mjpeg).
   (§8) by the single `Calibration` loader (`calibration.py`): water mode requires
   a calibration file matching live resolution/fps; screen mode needs none. A dead
   stream (empty buffer) auto-degrades the race to timing-only (skip calibration,
-  `Δ = 0`), and `image_mode = "off"` forces that when the stream is up.
+  `Δ = 0`), and `image_mode = "off"` forces that when the stream is up. Δ's reaction
+  term is the measured visual reaction when there is one, else `[timing]
+  reaction_offset_ms`; the sound reaction is display only. Calibrate has three
+  phases (Latency, Reaction, Audio); while it is open `MainWindow.press_hook` sends
+  it the evdev presses.
 - **`start_race` refuses by raising** `RaceStateError` (already running, or a
   prior race has no `ended_at`) or `CalibrationError` (mismatch); it never
   returns a stale `race_id`.
@@ -193,8 +199,8 @@ tests/               pytest suites (controller, export, framebuffer, mjpeg).
 
 - **ASR (§13.3.4)**: only with `[voice] transcribe`; `T`/`A` in REVIEW. Do not go
   back to whisper over the whole WAV or its word timestamps: measured, unusable
-  (spec §13.3.4). The k-th
-  number heard → the k-th live crossing by `sequence`, written only to
+  (spec §13.3.4). Equal
+  counts match by press order, otherwise by time (`_match_times`); written only to
   `bow_suggested` by `set_bow_suggestions` (no `_touch`: not published, not
   exported). `Transcription` (owned by `MainWindow`) runs one daemon thread;
   arming, recording and quitting cancel it. Results update rows in place, never by

@@ -47,6 +47,14 @@ class Capture:
     elapsed_source: str = "press"
 
 
+def _wall_at(t_press: float) -> float:
+    """Wall-clock time of a monotonic *t_press*, undoing the time it spent queued
+    before being handled."""
+    lag = time.monotonic() - t_press
+    # A minute or more cannot be queueing: not a press from this clock.
+    return time.time() - (lag if 0.0 <= lag < 60.0 else 0.0)
+
+
 class CaptureController:
     def __init__(self, config, storage: Storage, framebuffer: FrameBuffer,
                  logger=None, scheduler=None):
@@ -196,7 +204,7 @@ class CaptureController:
         # the two clocks stay close), but do not commit it to ``self`` until the
         # race is certain to start.
         t0 = t_press - delay_s
-        t0_wall = time.time() - delay_s
+        t0_wall = _wall_at(t_press) - delay_s
         # Validate calibration against the live stream BEFORE starting (spec §8):
         # refuse to start with a stale or mismatched Δ. Runs off the timing path's
         # per-crossing work, so a one-time decode here is acceptable.
@@ -363,6 +371,7 @@ class CaptureController:
             "store": self.store,
             "image_off": self.image_off,
             "t_press": t_press,
+            "t_press_wall": _wall_at(t_press),
             "elapsed_s": elapsed,
             "target": target,
             "delta_used": self.delta,
@@ -474,7 +483,7 @@ class CaptureController:
             image_flag = None
 
         capture_id = self.storage.insert_capture(
-            race_id, sequence, t_press, time.time(), elapsed,
+            race_id, sequence, t_press, payload["t_press_wall"], elapsed,
             payload["delta_used"], image_flag=image_flag,
             debounce_suspect=int(payload["debounce_suspect"]),
             target_ms=round((target - t0) * 1000),

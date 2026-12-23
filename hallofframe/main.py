@@ -148,6 +148,9 @@ def build_core(config, logger=None):
 
     reader = MJPEGReader(stream["url"], _ingest, auth=auth,
                          require_content_length=bool(stream["require_content_length"]))
+    if logger is not None:
+        reader.on_error = lambda detail: logger.warning("stream", "read_failed",
+                                                        detail=detail)
 
     return {
         "storage": storage,

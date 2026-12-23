@@ -202,11 +202,12 @@ def _read_text(path) -> tuple[str, list[str]]:
 
 
 def _detect_delimiter(text: str) -> str:
-    """``";"`` when the first non-blank line is semicolon-separated (Excel with
-    a Norwegian locale), else ``","``."""
+    """Whichever of ``";"`` (Excel with a Norwegian locale) and ``","`` comes first
+    on the first non-blank line: a race name further on may contain the other."""
     for line in text.splitlines():
         if line.strip():
-            return ";" if (";" in line and "," not in line) else ","
+            semicolon, comma = line.find(";"), line.find(",")
+            return ";" if semicolon >= 0 and (comma < 0 or semicolon < comma) else ","
     return ","
 
 

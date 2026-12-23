@@ -43,3 +43,16 @@ def test_resume_banner_survives_roster_render(env):
     assert env.win.session.phase is Phase.RECORDING
     assert env.win._last_state is AppState.RECORDING
     assert not any("was not ended" in h for h in _headlines(env))
+
+
+def test_resumed_race_lists_what_it_already_recorded(env, storage):
+    from hallofframe.storage import current_boot_id
+    race = storage.create_race("R", 0.0, 0.0, "direct", 0.0, 0.0, "screen",
+                               boot_id=current_boot_id())
+    for seq, elapsed in ((1, 9.0), (2, 5.0), (3, 7.0)):
+        storage.insert_capture(race, seq, elapsed, elapsed, elapsed, 0.0)
+    storage.update_capture(storage.captures_for_race(race)[2]["id"], deleted=1)
+    env.win._resume_race(race)
+    assert env.win._last_state is AppState.RECORDING
+    assert env.win.recording.log.sequences() == [2, 1]
+    assert env.win.recording.count_lbl.text() == "2"

@@ -26,3 +26,5 @@
 18-19 note: deviates from the sheets after the pre-R3 refactor. The suggestion is a "heard N" label under the bow field (a column did not fit the 700 px panel); results update rows in place instead of `load_captures()`; the thread lives in `ui/transcription.py`, owned by MainWindow and stopped on quit; the toast warns when numbers and crossings differ.
 20 docs. Manual test is T16 (T15 is reserved by sheet 27).
 14-17 rework: real whisper-cli b5907 + nb-whisper-base on synthetic Norwegian speech (Piper, 14 bows x 4 recordings): sheets 15-17 as written (token times, gap grouping) matched 3/56; cutting at pauses first matched 56/56, and 14/14 with a horn just before each number. A louder horn over the number: 0/14. Sheets 15-17 are superseded by `asr.py`. 823 passed, 4 slow passed (Windows).
+27 docs R4 without the sheet 26 parts (iPhone microphone, still gated on the camera app).
+17 follow-up: numbers are matched by time when their count differs from the crossings'.

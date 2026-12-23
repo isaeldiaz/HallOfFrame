@@ -145,7 +145,7 @@ body {
   display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
 }
 .race-grid {
-  display: grid; grid-template-columns: auto auto auto; gap: 6px 28px;
+  display: grid; grid-template-columns: auto auto; gap: 6px 28px;
   text-align: right;
 }
 .race-meta-label { font-size: 12px; letter-spacing: .1em; color: $faint; }
@@ -733,7 +733,7 @@ def _thumb_html(capture, position: int = 0, img_base: str = "",
         # the card carries the /thumb/ and /img/ URLs for the JS viewer.
         thumb_src = _src(rel, "/thumb/")
         full_src = _src(rel, "/img/")
-        elapsed = format_elapsed(capture["elapsed_s"])
+        elapsed = published_elapsed(capture)
         bow = capture["bow_number"] or ""
         caption = f"{elapsed} · BOW {bow}" if bow else elapsed
         return (
@@ -803,11 +803,6 @@ def _race_html(race, captures, img_base: str = "", excel_id: int | None = None,
     t0_wall = race["t0_wall"]
     gun = local_hms(t0_wall) if t0_wall is not None else "—"
     mode = row_value(race, "viewing_mode", "") or "—"
-    trigger_mode = row_value(race, "trigger_mode", "")
-    if trigger_mode:
-        mode = f"{mode} · {trigger_mode}"
-    latency = row_value(race, "latency_s", None)
-    delta = f"{float(latency) * 1000:.0f} ms" if latency not in (None, "") else "—"
     label = " · ".join(p for p in (
         f"RACE {race['race_no']}" if race["race_no"] else "UNLISTED",
         f"HEAT {race['heat_no']}" if race["heat_no"] else "") if p)
@@ -825,10 +820,10 @@ def _race_html(race, captures, img_base: str = "", excel_id: int | None = None,
             '<div class="empty">No crossings recorded.</div>')
     metas = "".join(
         f'<span class="race-meta-label">{h}</span>'
-        for h in ("GUN START", "MODE", "Δ USED")
+        for h in ("GUN START", "MODE")
     ) + "".join(
         f'<span class="race-meta-value {c}">{_esc(v)}</span>'
-        for v, c in ((gun, "c-text"), (mode, "c-text2"), (delta, "c-text2"))
+        for v, c in ((gun, "c-text"), (mode, "c-text2"))
     )
     excel = ""
     if excel_id is not None:

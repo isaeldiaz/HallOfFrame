@@ -423,3 +423,13 @@ def test_ragged_one_cell_row_in_wide_file_is_not_promoted(tmp_path):
     Roster(str(p)).add("102", "1", "Final B")
     assert _names(p) == [("101", "1", "Final A"), ("102", "1", "Final B")]
     assert [line for line, _msg in load_races(p).errors] == [3]
+
+
+@pytest.mark.parametrize("line, race", [
+    ("101;1;Men under 18, single, final", ("101", "1", "Men under 18, single, final")),
+    ("101,1,Men; final", ("101", "1", "Men; final"))])
+def test_delimiter_is_the_one_that_comes_first(tmp_path, line, race):
+    path = tmp_path / "races.csv"
+    path.write_text(line + "\n", encoding="utf-8")
+    (row,) = load_races(path).races
+    assert (row.race_no, row.heat_no, row.name) == race

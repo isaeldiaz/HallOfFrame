@@ -235,7 +235,8 @@ class ReviewScreen(QWidget):
         # removal (capture ids; reset when a different race is loaded).
         self._undo_stack: list[int] = []
         self._stack_race_id: int | None = None
-        self.audio = ReviewAudio(controller.config, data_root, parent=self)
+        self.audio = ReviewAudio(controller.config, data_root, parent=self,
+                                 logger=controller.logger)
         self.audio.notify.connect(self.notify)
         self._filter_installed = False
         # ui.transcription.Transcription, or None without [voice] transcribe.
@@ -396,10 +397,11 @@ class ReviewScreen(QWidget):
             "deleted": bool(c["deleted"]),
         } for c in self._captures])
         if self._captures:
-            # Select the first live crossing; fall back to the first row when
+            # Select the topmost live crossing; fall back to the top row when
             # every crossing has been deleted.
-            target = next((c["sequence"] for c in self._captures
-                           if not c["deleted"]), self._captures[0]["sequence"])
+            order = self.list.sequences()
+            live = {c["sequence"] for c in self._captures if not c["deleted"]}
+            target = next((s for s in order if s in live), order[0])
             self._select(target)
         else:
             # A race with no crossings must not keep showing the previously
@@ -416,11 +418,9 @@ class ReviewScreen(QWidget):
         self._selected_seq = sequence
         self.audio.select(self._selected_capture())
         self.list.set_selected(sequence)
-        idx = next((i for i, c in enumerate(self._captures)
-                    if c["sequence"] == sequence), 0)
         self.counter.setText(
             f"Crossing <span style='color:{styles.TEXT_PRIMARY}'>"
-            f"{sequence}</span> of {len(self._captures)}")
+            f"{self.list.position_of(sequence)}</span> of {len(self._captures)}")
         self._show_capture(sequence)
         self._show_primary()
 
@@ -495,6 +495,8 @@ class ReviewScreen(QWidget):
     def _save_start_time(self) -> None:
         """Commit the edited wall-clock start time, shifting crossing times."""
         text = self.start_edit.text().strip()
+        if self._t0_wall is not None and text == local_hms(self._t0_wall):
+            return   # unchanged: rewriting it would drop the fraction of a second
         parts = text.split(":")
         if len(parts) != 3:
             self.start_edit.setText(local_hms(self._t0_wall)
@@ -625,10 +627,8 @@ class ReviewScreen(QWidget):
         heard = len(result.utterances)
         crossings = sum(not c["deleted"] for c in self._captures)
         if heard != crossings:
-            # The k-th number goes to the k-th crossing, so one number missed or
-            # one too many shifts every later suggestion.
             message = (f"Heard {heard} numbers for {crossings} crossings — "
-                       "suggestions may be shifted; check before accepting (A)")
+                       "check each suggestion before accepting (A)")
         self.notify.emit(message)
 
     def accept_suggestion(self) -> None:

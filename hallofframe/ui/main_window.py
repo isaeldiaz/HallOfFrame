@@ -1141,6 +1141,16 @@ class MainWindow(QMainWindow):
             return
         self._clear_resume_banner()
         self.controller.resume_race(race_id)
+        root = self.config.data_root
+        self.recording.load_captures([{
+            "sequence": c["sequence"],
+            "elapsed_s": c["elapsed_s"],
+            "elapsed_source": c["elapsed_source"],
+            "image_path": str(root / c["primary_image"]) if c["primary_image"] else None,
+            "image_flag": c["image_flag"],
+            "suspect": bool(c["debounce_suspect"]),
+            "bow": c["bow_number"] or "",
+        } for c in self.controller.storage.captures_for_race(race_id)])
         self.session.arm()
         self.session.race_started(race_id)
         self._recompute_state()

@@ -376,6 +376,27 @@ key bar has no `P` cap. With `[voice] mixer = ["Capture 60%", "Mic Boost 0%"]`
 shows an "audio mixer: …" toast at start-up. With `press_mute_ms = 100` the
 button click is silent in `P` playback; `highpass_hz = 150` removes hum.
 
+### T5b — Reaction calibration (manual)
+
+**Proves:** spec §5.5.1. `C`, go to the Reaction phase, Visual run with the race
+trigger button: 10 white flashes, each time shown. Press early once: it is repeated
+as a false start. Save, then do a Sound run with `[voice] output` set.
+
+Pass: visual median 180–300 ms, IQR under 80 ms; `calibration.json` has
+`reaction.visual` with `press_source` `"evdev"`, and `reaction.audio`; About (`F1`)
+shows the visual value as measured; a new latency capture keeps both; the next
+race's `capture.delta_used` is `(R_visual − L)/1000` in water mode.
+
+### T15 — Audio page (manual)
+
+**Proves:** spec §13.3.4, §8. `C`, go to the Audio phase.
+
+Pass: the device lists match `arecord -L` / `aplay -L`; moving "Capture" changes
+`amixer sget Capture` at once; Listen moves the bar when you speak; the 3 s
+recording plays back with the chosen gain and high-pass; the test tone comes from
+the chosen output; Accept writes `settings.json`, and after a restart the mixer
+level and review's `P` use it with `config.toml` untouched.
+
 ### T16 — Speech-to-text bow suggestions (manual)
 
 **Proves:** spec §13.3.4. Needs INSTALL §2b and `[voice] transcribe = true`.
@@ -385,7 +406,7 @@ Pass: each row shows "heard N" under its bow field, amber where it differs from
 the field; typing a bow while it runs is not disturbed; `A` accepts and moves to
 the next row, stopping at the last; `SELECT sequence, bow_number, bow_suggested,
 bow_source FROM capture` shows `asr` only on accepted rows. Skip calling one
-crossing: the toast warns that suggestions may be shifted. Press `T` again and
+crossing: the toast warns, that row stays blank and the later rows are still right. Press `T` again and
 quit: `pgrep whisper-cli` finds nothing. Record accuracy and run time per minute
 of audio in `reports/`. `races/<id>_<name>/asr.json` lists every piece of speech
 with its start time and what was heard.
@@ -720,7 +741,9 @@ This table is the **single source of truth** for what each test needs.
 | T11 Offline         | yes | yes | N3           | no  | yes |
 | T12 Cold start      | yes | yes | N5           | no  | yes |
 | T13 Scratchpad replay | no | yes | §13.3       | no  | no  |
+| T5b Reaction        | no  | yes | §5.5.1       | no  | no  |
 | T14 Audio replay    | no  | yes | §13.3.4      | no  | no  |
+| T15 Audio page      | no  | yes | §13.3.4      | no  | no  |
 | T16 Speech-to-text  | no  | yes | §13.3.4      | no  | no  |
 | DR Dress rehearsal  | yes | yes | end-to-end   | n/a | **yes** |
 

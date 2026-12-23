@@ -27,6 +27,8 @@ class TestExport(unittest.TestCase):
         self.assertEqual(format_elapsed(0.0), "0:00.00")
         self.assertEqual(format_elapsed(372.483), "6:12.48")
         self.assertEqual(format_elapsed(60.0), "1:00.00")
+        self.assertEqual(format_elapsed(-0.5), "-0:00.50")
+        self.assertEqual(format_elapsed(-0.001), "0:00.00")
 
     def test_parse_elapsed(self):
         self.assertAlmostEqual(parse_elapsed("6:12.483"), 372.483, places=3)
@@ -41,6 +43,16 @@ class TestExport(unittest.TestCase):
     def test_parse_elapsed_rejects_non_finite(self):
         for bad in ("nan", "inf", "-inf", "infinity", "1:nan", "1e999"):
             self.assertIsNone(parse_elapsed(bad), f"{bad!r} must be rejected")
+
+    def test_clipboard_marks_reconstructed_times_in_the_notes(self):
+        for seq, notes, mark in ((1, None, 0), (2, None, 1), (3, "lane 3", 1)):
+            cap = self.storage.insert_capture(self.race_id, seq, 2000.0, 2000.0,
+                                              float(seq), 0.0, t0_reconstructed=mark)
+            self.storage.update_capture(cap, notes=notes)
+        tsv, _markup = clipboard_data(self.storage, self.race_id, include_heading=False)
+        rows = [line.split("\t") for line in tsv.splitlines()]
+        self.assertEqual([(r[1], r[4]) for r in rows], [
+            ("0:01.00", ""), ("0:02.00", "approx."), ("0:03.00", "approx. lane 3")])
 
     def test_columns_and_order(self):
         self.storage.insert_capture(self.race_id, 1, 2000.0, 2000.0, 1.0, 0.0,

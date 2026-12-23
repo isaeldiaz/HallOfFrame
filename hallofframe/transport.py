@@ -113,6 +113,7 @@ class UsbTransport:
         cap = max_restarts_racing if racing else max_restarts_idle
         while not self._stopped.is_set():
             if self.is_alive() and self._tcp_ready():
+                self.restart_count = 0  # the cap is per outage, not per day
                 return
             self._terminate()
             self._spawn()

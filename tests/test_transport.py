@@ -72,3 +72,13 @@ def test_idle_restarts_stay_capped(spawned, monkeypatch):
         transport.ensure(racing=False, max_restarts_idle=2)
     assert len(spawned) == 2
     transport.stop()
+
+
+def test_the_restart_cap_starts_over_once_the_tunnel_works(spawned, monkeypatch):
+    transport = UsbTransport(1, 1, udid="x")
+    transport.start()
+    transport.restart_count = 2
+    monkeypatch.setattr(UsbTransport, "_tcp_ready", lambda self: True)
+    transport.ensure(racing=False)
+    assert transport.restart_count == 0
+    transport.stop()

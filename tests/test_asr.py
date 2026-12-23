@@ -159,6 +159,36 @@ def test_assign_order_and_padding():
     assert assign(utts, [10]) == {10: "14"}
 
 
+def _calls(*pairs):
+    return [Utterance(value, t) for value, t in pairs]
+
+
+@pytest.mark.parametrize("calls, expected", [
+    # Presses at 10, 14, 17, 25 s; the caller is about a second behind.
+    (_calls(("1", 11), ("2", 15.2), ("3", 18), ("4", 26)), ["1", "2", "3", "4"]),
+    (_calls(("1", 11), ("3", 18), ("4", 26)), ["1", None, "3", "4"]),
+    (_calls(("2", 15), ("3", 18.3), ("4", 26)), [None, "2", "3", "4"]),
+    (_calls(("1", 11), ("2", 15), ("9", 21.5), ("3", 18), ("4", 26)),
+     ["1", "2", "3", "4"]),
+    ([], [None] * 4)])
+def test_assign_by_time_when_the_counts_differ(calls, expected):
+    calls = sorted(calls, key=lambda u: u.start_s)
+    got = assign(calls, [1, 2, 3, 4], [10.0, 14.0, 17.0, 25.0])
+    assert list(got.values()) == expected
+
+
+def test_assign_equal_counts_go_by_order_whatever_the_times():
+    # All called in one go after the last boat.
+    calls = _calls(("1", 40), ("2", 41), ("3", 42))
+    assert list(assign(calls, [1, 2, 3], [10.0, 20.0, 30.0]).values()) == ["1", "2", "3"]
+
+
+def test_assign_evenly_spaced_prefers_the_shortest_lag():
+    calls = _calls(("1", 10.5), ("2", 13.5), ("3", 16.5))
+    got = assign(calls, [1, 2, 3, 4], [10.0, 13.0, 16.0, 19.0])
+    assert list(got.values()) == ["1", "2", "3", None]
+
+
 FOUR = ["Fjorten.", "Sju?", "to en", "Tre."]      # 14, 7, 21, 3
 
 
@@ -175,8 +205,8 @@ def race(storage, data_root):
         model = data_root / "models" / "ggml-nb-whisper-base.bin"
         model.parent.mkdir()
         model.touch()
-        for seq in range(1, crossings + 1):
-            storage.insert_capture(rid, seq, float(seq), float(seq), float(seq), 0.0,
+        for seq, t in enumerate([1.0, 4.0, 7.0, 9.0][:crossings], start=1):
+            storage.insert_capture(rid, seq, t, t, t, 0.0,
                                    bow_number="7" if seq == 2 else None)
         extra = storage.insert_capture(rid, crossings + 1, 9.0, 9.0, 9.0, 0.0)
         storage.update_capture(extra, deleted=1)
@@ -213,10 +243,10 @@ def test_transcriber_never_writes_bow_number(race, storage):
     assert bows() == before
 
 
-def test_a_noise_between_numbers_does_not_shift_them(race, storage):
+def test_an_uncalled_crossing_stays_blank_and_shifts_nothing(race, storage):
     rid, tr = race(runner=FakeRunner(["14", "Huff!", "7", "21"]))
     assert tr.run(rid).count == 3
-    assert _suggested(storage, rid) == ["14", "7", "21", None, None]
+    assert _suggested(storage, rid) == ["14", None, "7", "21", None]
 
 
 def test_transcriber_drops_pre_gun_utterances(race, storage):
@@ -229,6 +259,21 @@ def test_transcriber_count_is_captures_filled(race):
     rid, tr = race(crossings=2)
     result = tr.run(rid)
     assert (result.count, len(result.utterances)) == (2, 4)
+
+
+def test_clone_takes_its_parents_place_in_the_order(race, storage):
+    rid, tr = race(crossings=3)
+    storage.clone_capture(storage.captures_for_race(rid)[0]["id"])   # dead heat at 1 s
+    assert tr.run(rid).count == 4
+    assert {c["sequence"]: c["bow_suggested"] for c in storage.captures_for_race(rid)} == {
+        1: "14", 5: "7", 2: "21", 3: "3"}
+
+
+def test_crossing_after_a_restart_gets_no_number(race, storage):
+    rid, tr = race(crossings=3)
+    storage.insert_capture(rid, 5, 0.5, 20.0, 20.0, 0.0, t0_reconstructed=1)
+    tr.run(rid)
+    assert storage.captures_for_race(rid)[-1]["bow_suggested"] is None
 
 
 def test_silent_recording_needs_no_whisper(race, data_root):

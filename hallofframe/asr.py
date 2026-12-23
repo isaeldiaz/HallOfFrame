@@ -264,11 +264,53 @@ class SubprocessRunner:
 
 
 # --- race -----------------------------------------------------------------
-def assign(utterances: list[Utterance], capture_ids: list[int]) -> dict[int, str | None]:
-    """k-th utterance → k-th capture; captures beyond the last utterance → None."""
-    values = [u.value for u in utterances[:len(capture_ids)]]
-    values += [None] * (len(capture_ids) - len(values))
-    return dict(zip(capture_ids, values))
+_LAGS_S = [n * 0.25 for n in range(-8, 33)]     # number called 2 s before … 8 s after
+_SKIP_COST_S = 2.5      # leaving one number or crossing out costs this much lag error
+
+
+def assign(utterances: list[Utterance], capture_ids: list[int],
+           press_s: list[float] | None = None) -> dict[int, str | None]:
+    """Give each capture the number called for it, or None.
+
+    As many numbers as crossings: the k-th goes to the k-th. Otherwise something
+    was missed or is not a call, and going by order would shift every later one,
+    so the times decide when *press_s* (the presses, on the utterances' clock) is
+    known."""
+    if press_s is None or len(utterances) == len(capture_ids):
+        pairs = {k: k for k in range(min(len(utterances), len(capture_ids)))}
+    else:
+        pairs = _match_times([u.start_s for u in utterances], press_s)
+    return {cid: utterances[pairs[j]].value if j in pairs else None
+            for j, cid in enumerate(capture_ids)}
+
+
+def _match_times(calls: list[float], presses: list[float]) -> dict[int, int]:
+    """{press index: call index}, in order, for the steady lag that fits best.
+
+    The caller names a boat a roughly constant time after its press; for each
+    candidate lag this is a classic alignment with a fixed cost per item skipped."""
+    def table(lag: float) -> list[list[float]]:
+        cost = [[j * _SKIP_COST_S for j in range(len(presses) + 1)]]
+        for i, call in enumerate(calls, start=1):
+            row = [i * _SKIP_COST_S]
+            for j, press in enumerate(presses, start=1):
+                row.append(min(cost[i - 1][j - 1] + abs(call - press - lag),
+                               cost[i - 1][j] + _SKIP_COST_S, row[j - 1] + _SKIP_COST_S))
+            cost.append(row)
+        return cost
+
+    # Evenly spaced crossings fit several lags equally well: prefer the shortest.
+    lag = min(_LAGS_S, key=lambda lag: table(lag)[-1][-1] + 0.05 * abs(lag))
+    cost, i, j, pairs = table(lag), len(calls), len(presses), {}
+    while i and j:
+        if cost[i][j] == cost[i - 1][j - 1] + abs(calls[i - 1] - presses[j - 1] - lag):
+            i, j = i - 1, j - 1
+            pairs[j] = i
+        elif cost[i][j] == cost[i - 1][j] + _SKIP_COST_S:
+            i -= 1
+        else:
+            j -= 1
+    return pairs
 
 
 @dataclass
@@ -357,8 +399,15 @@ class Transcriber:
         if offset is not None:
             # Audio second s is gun time s + offset; below zero is pre-gun chatter.
             utterances = [u for u in utterances if u.start_s + offset >= 0]
-        captures = self.storage.captures_for_race(race_id)
-        mapping = assign(utterances, [c["id"] for c in captures])
+        # In press order: a clone has a late sequence but its parent's press. A
+        # crossing recorded after a restart has no audio.
+        captures = sorted((c for c in self.storage.captures_for_race(race_id)
+                           if not c["t0_reconstructed"]),
+                          key=lambda c: (c["t_press"], c["sequence"]))
+        press_s = None
+        if offset is not None and not race["t0_reconstructed"]:
+            press_s = [c["t_press"] - race["t0_monotonic"] - offset for c in captures]
+        mapping = assign(utterances, [c["id"] for c in captures], press_s)
         self.storage.set_bow_suggestions(race_id, mapping)
         count = sum(v is not None for v in mapping.values())
         return TranscribeResult(race_id, count, utterances, None)

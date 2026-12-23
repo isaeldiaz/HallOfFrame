@@ -473,6 +473,22 @@ second or fourth silently invalidates the measurement.
    the live stream's mean frame size differs from the calibrated one by more
    than 30%.
 
+#### 5.5.1 Reaction phases (implemented 2026-10)
+
+- Two kinds: *visual* (the screen turns white → press) and *sound* (a beep on
+  `[voice] output` → press). 10 trials each after a random 1.5–4 s wait. A press
+  under 80 ms is a false start and over 1500 ms a miss; both are repeated. Median
+  and IQR need at least 6 samples and go to `calibration.json` under
+  `reaction.visual` / `reaction.audio`, with the raw samples and `press_source`
+  (`evdev`, or `qt` for the degraded fallback).
+- **Only the visual value enters Δ**: `Δ = R_visual − L` (water) or `R_visual`
+  (screen). Without a measurement `[timing] reaction_offset_ms` is used. The sound
+  value is shown on the About screen only. Elapsed times are *never* corrected for
+  reaction (§5.3).
+- Known biases: up to a vsync of display lag in the visual value and one ALSA
+  period (a few ms) in the sound value, both well inside the N2 budget. A new
+  latency run keeps the reaction data, and the reverse.
+
 ### 5.6 Error budget
 
 > **Rewritten in v1.2.** The v1.0/v1.1 table summed a single RSS over terms
@@ -1189,6 +1205,7 @@ source of truth for every runtime path in this document, in `INSTALL.md` and in
     <event_name>.db
     config.toml
     calibration.json
+    settings.json
     logs/
         <event_name>-app.jsonl        # one log per app run (log.py)
     races/
@@ -1215,7 +1232,9 @@ listed both without saying which owns `Δ`, and §5.5 wrote the calibration resu
 produced by the calibration routine — `latency_median`, its IQR, `viewing_mode`,
 resolution, fps, lens, `mean_frame_bytes` — lives in `calibration.json`, and the
 application computes `Δ` from that plus `reaction_offset_ms` out of
-`config.toml`. This also removes the `tomli-w` dependency.
+`config.toml` (or the measured reaction, §5.5.1). This also removes the `tomli-w`
+dependency. `settings.json` is the second machine-written file: the Calibrate →
+Audio page saves the operator's `[voice]` choices there, over `config.toml` (§8).
 
 ### 6.8 `render/` — clipboard and HTML export
 
@@ -1405,7 +1424,7 @@ require_content_length = true
 
 [timing]
 viewing_mode = "water"       # "water" | "screen" — selects the Δ formula (§5.4)
-reaction_offset_ms = 0.0     # operator-tuned component
+reaction_offset_ms = 0.0     # fallback when no reaction is measured (§5.5.1)
 debounce_ms = 20             # suspect presses are RECORDED and flagged (§6.4)
 start_mode = "direct"        # "direct" | "radio" | "external" (§5.3.1)
 radio_delay_ms = 0.0         # measured; only meaningful when start_mode="radio"
@@ -1495,6 +1514,11 @@ calibration result back into `[timing]`, which would have required a TOML writer
 hand-edited; everything machine-produced goes to `calibration.json`, and `Δ` is
 derived at race start. `tomllib` alone suffices and the `tomli-w` dependency is
 dropped.
+
+Precedence is defaults < `config.toml` < `settings.json`. The Audio page writes
+`[voice]` `input`, `output`, `mixer_card`, `mixer`, `gain_db`, `highpass_hz` and
+`press_mute_ms`. A bad value there is dropped with a toast; it never blocks
+start-up.
 
 `calibration.json`, written by §5.5:
 
@@ -2387,11 +2411,13 @@ transcribes the pieces in one `whisper-cli -l no -t 1` run under `nice -n 19`.
 Over a whole race whisper dropped and merged isolated numbers and its word times
 were seconds off: 3 of 56 bows matched, against 56 of 56 when cut. A shortened
 audio context (`-ac`) is faster but garbles. A horn just before the number is
-harmless; one sounding over it is not. Numbers spoken before the gun are dropped; the k-th number
-goes to the k-th crossing by `sequence`, into `bow_suggested` only. `T`
+harmless; one sounding over it is not. Numbers spoken before the gun are dropped; with
+as many numbers as crossings the k-th goes to the k-th, in press order, into
+`bow_suggested` only. `T`
 transcribes, `A` accepts as `bow_source='asr'`; both only in review. The toast
-warns when the count of numbers and crossings differ, because one missed or extra
-number shifts every later suggestion. Arming a race or quitting kills a running
+warns when the counts differ; the numbers are then matched by time, assuming a
+steady delay between press and call, because by order one missed number shifts
+every later one (simulated, one of 14 missed: 13 right by time, 6 by order). Arming a race or quitting kills a running
 transcription. Off unless `[voice] transcribe = true`.)*
 
 *Not pursued:* a lane keypad (keys 1–6 as per-lane triggers, cross-checked
