@@ -214,33 +214,35 @@ class CaptureController:
         # pre-arming frame that predates the crossing.
         alive, _fps, _age = self.buffer.health()
         if self.image_mode == "off" or not alive:
-            self.image_off = True
-            self.delta = 0.0
+            image_off = True
+            delta = 0.0
         else:
-            self.image_off = False
+            image_off = False
             try:
-                self.delta = self._compute_delta()
+                delta = self._compute_delta()
             except CalibrationError as exc:
                 raise CalibrationError(f"race NOT started: {exc}") from exc
-        # Commit t0 only once the race is certain to start: a CalibrationError
-        # above must not leave a t0 for a race that never began.
-        self.t0 = t0
-        self.t0_wall = t0_wall
-        self.running = True
-        self.t0_reconstructed = False
-        self.ended_at_mono = None
-        self.ended_capture_count = 0
-
         race_id = self.storage.create_race(
-            name=name, t0_monotonic=self.t0, t0_wall=self.t0_wall,
+            name=name, t0_monotonic=t0, t0_wall=t0_wall,
             start_mode=self.start_mode,
             radio_delay_ms=self.radio_delay_ms if self.start_mode == "radio" else 0.0,
-            delta_used=self.delta, viewing_mode=timing_viewing(self.config),
-            fps_nominal=self.preview_fps, image_off=self.image_off,
+            delta_used=delta, viewing_mode=timing_viewing(self.config),
+            fps_nominal=self.preview_fps, image_off=image_off,
             race_no=race_no, heat_no=heat_no,
             window_before_ms=round(self.window_before_s * 1000),
             window_after_ms=round(self.window_after_s * 1000))
+        # Commit state only once the race row exists: a CalibrationError or a
+        # failed INSERT above must not leave ``running`` set with the previous
+        # race_id, or new crossings would land in the previous race.
+        self.t0 = t0
+        self.t0_wall = t0_wall
+        self.delta = delta
+        self.image_off = image_off
+        self.t0_reconstructed = False
+        self.ended_at_mono = None
+        self.ended_capture_count = 0
         self.race_id = race_id
+        self.running = True
 
         # Race directory is keyed by the unique, never-reused race_id so two
         # races with the same display name (or two started in the same minute)

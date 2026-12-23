@@ -49,6 +49,25 @@ class Base(unittest.TestCase):
 
 @pytest.mark.usefixtures("controller_env")
 class TestController(Base):
+    def test_failed_create_race_leaves_the_controller_idle(self):
+        self.seed_buffer(self.buffer)
+        first = self.controller.start_race(1000.0, name="A")
+        self.controller.end_race()
+        before = {k: getattr(self.controller, k) for k in
+                  ("t0", "t0_wall", "delta", "image_off", "race_id",
+                   "ended_at_mono")}
+        with mock.patch.object(self.storage, "create_race",
+                               side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.controller.start_race(1010.0, name="B")
+        self.assertFalse(self.controller.running)
+        self.assertEqual(before, {k: getattr(self.controller, k) for k in before})
+        self.controller.record_crossing(1011.0)
+        self.commit()
+        self.assertEqual(self.storage.captures_for_race(first), [])
+        # Startable again once storage recovers.
+        self.assertNotEqual(self.controller.start_race(1020.0, name="B"), first)
+
     def test_trigger_without_race_ignored(self):
         self.seed_buffer(self.buffer)
         self.assertIsNone(self.controller.record_crossing(2000.0))
