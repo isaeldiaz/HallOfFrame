@@ -1,5 +1,6 @@
 """T-Web — live results HTTP server (spec §6.8)."""
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 
 import hallofframe.storage as storage_mod
 from hallofframe.storage import Storage
-from hallofframe.web import (WebServer, build_index, build_race_page,
+from hallofframe.web import (WebHandler, WebServer, build_index, build_race_page,
                              _excel_filename, resolve_image_file)
 
 
@@ -327,6 +328,14 @@ class TestConditionalRequests(unittest.TestCase):
     def test_copy_heading_change_moves_excel_etag(self):
         self.assertNotEqual(self._etags_from(copy_heading=True)[2],
                             self._etags_from(copy_heading=False)[2])
+
+    def test_idle_connection_is_closed(self):
+        self.assertEqual(WebHandler.timeout, 15)
+        with mock.patch.object(WebHandler, "timeout", 0.2):
+            with socket.create_connection(self.server.server_address,
+                                          timeout=5) as sock:
+                self.assertEqual(sock.recv(1), b"")  # closed by the server
+        self.assertEqual(self._get("/")[0], 200)
 
 
 class TestImageResolution(unittest.TestCase):

@@ -54,8 +54,9 @@ from PIL import Image
 from .config import load_config
 from .render import local_hms, row_value
 from .render.clipboard import clipboard_data
-from .render.html import (_APP_VERSION, _BUILD_STAMP, _PHOTO_CSS, _PHOTO_JS, _about_footer, _esc,
-                          _race_html, _updated_hms, _viewer_html, page)
+from .render.html import (_APP_VERSION, _BUILD_STAMP, _PHOTO_CSS, _PHOTO_JS,
+                          _about_footer, _esc, _race_html, _updated_hms,
+                          _viewer_html, page)
 from .storage import Storage
 
 _IMG_TYPES = {
@@ -63,6 +64,7 @@ _IMG_TYPES = {
     ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
 }
 _IMG_SUFFIXES = frozenset(_IMG_TYPES)
+_CHUNK = 64 * 1024
 
 
 def _parse_iso(iso: str) -> datetime.datetime | None:
@@ -332,6 +334,8 @@ def build_race_page(storage: Storage, race_id: int) -> str | None:
 class WebServer(ThreadingHTTPServer):
     """HTTP server carrying shared state (its own read-only Storage)."""
 
+    request_queue_size = 64  # a crowd of phones; the default backlog is 5
+
     def __init__(self, server_address, storage: Storage, data_root: Path,
                  copy_heading: bool = True, thumbs: ThumbCache | None = None):
         super().__init__(server_address, WebHandler)
@@ -350,6 +354,7 @@ class WebServer(ThreadingHTTPServer):
 
 class WebHandler(BaseHTTPRequestHandler):
     server: WebServer
+    timeout = 15  # s; an idle or stalled client must not hold its thread
 
     # --- helpers ---------------------------------------------------------
     def _send(self, code: int, body: bytes, ctype: str,
@@ -364,7 +369,10 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD" and code != 304:
-            self.wfile.write(body)
+            # In chunks: the socket timeout bounds each write, so a slow phone
+            # still gets a full-size photo that takes longer than one timeout.
+            for i in range(0, len(body), _CHUNK):
+                self.wfile.write(body[i:i + _CHUNK])
 
     def _html(self, code: int, body: str,
               extra: dict[str, str] | None = None) -> None:
