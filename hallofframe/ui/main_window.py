@@ -95,6 +95,9 @@ class MainWindow(QMainWindow):
         # caps and shortcuts are then disabled so a click or keypress can never
         # supply a Qt-loop timestamp in place of the kernel one (§5.3, §6.4).
         self._evdev_active = False
+        # Why the evdev timing device died, or None. Set by on_trigger_lost.
+        self.trigger_lost: str | None = None
+        self._trigger_banner: Banner | None = None
         # True once main.py has built a separate (ungrabbed) end-device
         # listener: that keyboard's F12 then arrives through evdev, so the Qt
         # F12 shortcut must stand down or every race ends twice.
@@ -347,7 +350,9 @@ class MainWindow(QMainWindow):
         for k in KEYMAP.get(state, []):
             if not k.show or not self._feature_on(k.feature):
                 continue
-            callback = None if k.action == "_noop" else getattr(self, k.action)
+            # A click on the F12 cap has no evdev twin, so it always works.
+            action = "_end_clicked" if k.action == "_end_key" else k.action
+            callback = None if action == "_noop" else getattr(self, action)
             kb.add(k.key, k.label, k.hot, callback)
         note = self._note_for(state)
         if note:
@@ -378,22 +383,32 @@ class MainWindow(QMainWindow):
         self.controller.undo_last()
 
     def _end_key(self) -> None:
-        if self.end_evdev_active:
+        # With the trigger lost the end listener may be gone too: accept Qt's
+        # F12 as well. If both arrive, the second only toasts "end ignored".
+        if self.end_evdev_active and self.trigger_lost is None:
             return
+        self._end_clicked()
+
+    def _end_clicked(self) -> None:
         self.on_evdev_end(time.monotonic(), 88)
 
+    def _qt_timing_blocked(self) -> bool:
+        """A Qt timestamp must never stand in for a kernel one (§5.3), and
+        losing the trigger device does not bring the Qt fallback back."""
+        return self.evdev_active or self.trigger_lost is not None
+
     def _armed_start_clicked(self) -> None:
-        if self.evdev_active:
+        if self._qt_timing_blocked():
             return  # use the trigger device; Qt must not supply the timestamp
         self.on_evdev_start(time.monotonic())
 
     def _start_key(self) -> None:
-        if self.evdev_active:
+        if self._qt_timing_blocked():
             return
         self.on_evdev_start(time.monotonic())
 
     def _crossing_key(self) -> None:
-        if self.evdev_active:
+        if self._qt_timing_blocked():
             return
         self.controller.record_crossing(time.monotonic())
 
@@ -533,6 +548,10 @@ class MainWindow(QMainWindow):
 
     def _trigger_check(self) -> dict:
         device = self.config.section("trigger")["device_path"]
+        if self.trigger_lost is not None:
+            return {"mark": "✗", "label": "Trigger device",
+                    "detail": "LOST · reconnect, restart the app",
+                    "accent": styles.RED}
         if self.evdev_active:
             return {"mark": "✓", "label": "Trigger device",
                     "detail": device or "—", "accent": styles.GREEN}
@@ -1000,6 +1019,23 @@ class MainWindow(QMainWindow):
             self.toast.reposition(self.ready.width(), self.ready.height())
         if self.about.isVisible():
             self.about.setGeometry(self.centralWidget().rect())
+
+    # ----------------------------------------------------------- trigger lost
+    def on_trigger_lost(self, reason: str) -> None:
+        """The evdev timing device died (main.py, via a queued signal).
+
+        Shows a banner that stays until the app is restarted, in every state
+        including a running race, and fails the pre-race check."""
+        self.trigger_lost = reason
+        if self._trigger_banner is not None:
+            self.banner_host.remove(self._trigger_banner)
+        self._trigger_banner = Banner(
+            styles.RED,
+            "Trigger device lost — crossings are NOT being recorded",
+            f"{reason}. Reconnect it and restart the app (Ctrl+Q): a running "
+            "race can be resumed. F12 still ends the race.")
+        self.banner_host.add_banner(self._trigger_banner)
+        self.ready.set_checks(self._pre_race_checks())
 
     # ----------------------------------------------------------------- resume
     def offer_resume(self, race_id: int) -> None:
