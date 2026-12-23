@@ -176,6 +176,13 @@ class MainWindow(QMainWindow):
         # window only reads ``session.phase`` / ``session.focused_race_id``.
         self.session = Session()
         self._review_screen: ReviewScreen | None = None
+        self._transcription = None   # speech-to-text, only with [voice] transcribe
+        if bool(config.section("voice")["transcribe"]):
+            from ..asr import Transcriber
+            from .transcription import Transcription
+            self._transcription = Transcription(
+                Transcriber.from_config(config, controller.storage, logger=logger),
+                parent=self)
         self._cal_ok = True
         self._cal_detail = ""
         self._cal_check_at = 0.0
@@ -518,6 +525,10 @@ class MainWindow(QMainWindow):
         if page is not None and self.center.currentWidget() is not page:
             self.center.setCurrentWidget(page)
 
+        if (self._transcription is not None
+                and state in (AppState.ARMED, AppState.RECORDING)):
+            self._transcription.cancel()   # the race gets the CPU
+
         # the race screen runs its own clock timer between begin() and end()
         if state == AppState.RECORDING:
             self.recording.begin(self.controller.t0)
@@ -785,7 +796,8 @@ class MainWindow(QMainWindow):
             return
         if self._review_screen is None:
             self._review_screen = ReviewScreen(self.controller, self.config.data_root,
-                                               race_id=race_id)
+                                               race_id=race_id,
+                                               transcription=self._transcription)
             self.center.addWidget(self._review_screen)
             self._review_screen.edit_race_requested.connect(self.roster_view.edit_race)
             self._review_screen.notify.connect(self._show_toast)
@@ -838,6 +850,14 @@ class MainWindow(QMainWindow):
     def _review_play(self) -> None:
         if self._review_screen is not None:
             self._review_screen.play_selected()
+
+    def _review_transcribe(self) -> None:
+        if self._review_screen is not None:
+            self._review_screen.transcribe()
+
+    def _review_accept(self) -> None:
+        if self._review_screen is not None:
+            self._review_screen.accept_suggestion()
 
     # ---------------------------------------------------------------- actions
     def _on_race_selected(self, row) -> None:
@@ -964,6 +984,11 @@ class MainWindow(QMainWindow):
             self._show_toast(f"Export failed: {exc}")
             return
         self._show_toast(f"Saved full database to {out}")
+
+    def shutdown(self) -> None:
+        """Stop the window's own background work (main.shutdown, on quit)."""
+        if self._transcription is not None:
+            self._transcription.shutdown()
 
     def _quit(self) -> None:
         self.close()

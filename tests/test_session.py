@@ -236,3 +236,12 @@ def test_session_has_play_cap():
     for state in (AppState.READY, AppState.STREAM_DOWN, AppState.ARMED,
                   AppState.RECORDING, AppState.RACE_OVER, AppState.RECALIBRATE):
         assert "P" not in {k.key for k in KEYMAP[state]}, state
+
+
+def test_transcribe_and_accept_only_in_review():
+    keys = {k.key: k for k in KEYMAP[AppState.REVIEW]}
+    for key, action in (("T", "_review_transcribe"), ("A", "_review_accept")):
+        assert keys[key].action == action
+        assert keys[key].shortcut is False   # a letter typed in a field stays text
+        assert not [s for s in KEYMAP if s is not AppState.REVIEW
+                    and key in {k.key for k in KEYMAP[s]}]

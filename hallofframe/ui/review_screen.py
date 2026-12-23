@@ -218,7 +218,7 @@ class ReviewScreen(QWidget):
         return self.controller.config.section("voice")
 
     def __init__(self, controller, data_root, race_id: int | None = None,
-                 parent=None):
+                 parent=None, transcription=None):
         super().__init__(parent)
         self.controller = controller
         self.race_id = race_id
@@ -238,6 +238,8 @@ class ReviewScreen(QWidget):
         self.audio = ReviewAudio(controller.config, data_root, parent=self)
         self.audio.notify.connect(self.notify)
         self._filter_installed = False
+        # ui.transcription.Transcription, or None without [voice] transcribe.
+        self._transcription = transcription
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -267,6 +269,10 @@ class ReviewScreen(QWidget):
         self.play_btn.setFocusPolicy(Qt.NoFocus)
         self.play_btn.clicked.connect(self.play_selected)
         header.addWidget(self.play_btn)
+        self.transcribe_btn = QPushButton("Transcribe (T)")
+        self.transcribe_btn.setFocusPolicy(Qt.NoFocus)
+        self.transcribe_btn.clicked.connect(self.transcribe)
+        header.addWidget(self.transcribe_btn)
         header.addStretch(1)
         step_hint = QLabel("Shift+←/→ to step frames · ±500 ms · Esc leaves a field")
         step_hint.setStyleSheet(f"color:{styles.TEXT_FAINT}; font-size:15px;")
@@ -275,6 +281,9 @@ class ReviewScreen(QWidget):
         # Only with [voice] enabled: no recorder, no button, no P cap. (Only
         # now parented: setVisible on a parentless widget opens a stray window.)
         self.play_btn.setVisible(bool(self._voice["enabled"]))
+        self.transcribe_btn.setVisible(transcription is not None)
+        if transcription is not None:
+            transcription.finished.connect(self._on_transcribed)
 
         start_row = QHBoxLayout()
         start_row.setSpacing(10)
@@ -371,6 +380,7 @@ class ReviewScreen(QWidget):
         self.play_btn.setEnabled(self.audio.has_audio)
         self.play_btn.setToolTip("" if self.audio.has_audio
                                  else "no recording for this race")
+        self._refresh_transcribe_btn()
         self.start_edit.setText(
             local_hms(self._t0_wall) if self._t0_wall is not None else "")
         self.list.set_rows([{
@@ -382,6 +392,7 @@ class ReviewScreen(QWidget):
             "image_flag": c["image_flag"],
             "suspect": bool(c["debounce_suspect"]),
             "bow": c["bow_number"] or "",
+            "bow_suggested": c["bow_suggested"],
             "deleted": bool(c["deleted"]),
         } for c in self._captures])
         if self._captures:
@@ -572,6 +583,69 @@ class ReviewScreen(QWidget):
             self._show_capture(sequence)
             self._show_primary()
 
+    # --- speech-to-text suggestions (§13.3.4) -----------------------------
+    def _can_transcribe(self) -> bool:
+        return (self._transcription is not None and not self._transcription.running
+                and not self.controller.running and self.audio.has_audio)
+
+    def _refresh_transcribe_btn(self) -> None:
+        busy = self._transcription is not None and self._transcription.running
+        self.transcribe_btn.setText("Transcribing…" if busy else "Transcribe (T)")
+        self.transcribe_btn.setEnabled(self._can_transcribe())
+
+    def transcribe(self) -> None:
+        """Fill the race's bow suggestions from its recording (``T``)."""
+        if self._transcription is None:
+            return
+        if self._transcription.running:
+            self.notify.emit("Still transcribing…")
+            return
+        if not self._can_transcribe():
+            self.notify.emit("Transcribe needs a finished race with audio")
+            return
+        self._transcription.start(self.race_id)
+        self._refresh_transcribe_btn()
+
+    def _on_transcribed(self, result) -> None:
+        """Show the new suggestions in place: a reload would drop the bow number
+        being typed when the result arrives."""
+        self._refresh_transcribe_btn()
+        if result.race_id != self.race_id or result.error == "cancelled":
+            return   # another race's suggestions wait in the DB until it is opened
+        if result.error:
+            self.notify.emit(f"Transcription failed: {result.error}")
+            return
+        fresh = {c["id"]: c["bow_suggested"] for c in
+                 self.controller.storage.captures_for_race(
+                     self.race_id, include_deleted=True)}
+        for cap in self._captures:
+            cap["bow_suggested"] = fresh.get(cap["id"])
+            self.list.set_suggestion(cap["sequence"], cap["bow_suggested"])
+        message = f"{result.count} bow suggestions — A accepts"
+        heard = len(result.utterances)
+        crossings = sum(not c["deleted"] for c in self._captures)
+        if heard != crossings:
+            # The k-th number goes to the k-th crossing, so one number missed or
+            # one too many shifts every later suggestion.
+            message = (f"Heard {heard} numbers for {crossings} crossings — "
+                       "suggestions may be shifted; check before accepting (A)")
+        self.notify.emit(message)
+
+    def accept_suggestion(self) -> None:
+        """Take the heard number as the bow (``A``) and go to the next row."""
+        cap = self._selected_capture()
+        if cap is None:
+            return
+        value = cap["bow_suggested"]
+        if value is None:
+            self.notify.emit("No suggestion for this crossing")
+            return
+        self.controller.set_bow_number(cap["id"], value, source="asr")
+        cap["bow_number"], cap["bow_source"] = value, "asr"
+        self.list.refresh_bow(cap["sequence"], value)
+        if cap["sequence"] != self.list.sequences()[-1]:   # A, A, A stops at the end
+            self._move_selection(1)
+
     # --- remove / restore / clone ----------------------------------------
     def _selected_capture(self) -> dict | None:
         if self._selected_seq is None:
@@ -732,6 +806,14 @@ class ReviewScreen(QWidget):
         if key == Qt.Key_P and not (mods & (Qt.ShiftModifier | Qt.ControlModifier
                                             | Qt.AltModifier | Qt.MetaModifier)):
             self.play_selected()
+            return
+        if key in (Qt.Key_T, Qt.Key_A) and not (
+                mods & (Qt.ShiftModifier | Qt.ControlModifier
+                        | Qt.AltModifier | Qt.MetaModifier)):
+            if key == Qt.Key_T:
+                self.transcribe()
+            else:
+                self.accept_suggestion()
             return
         if key == Qt.Key_D and mods & Qt.ShiftModifier:
             self.clone_selected()

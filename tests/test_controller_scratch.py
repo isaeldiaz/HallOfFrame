@@ -178,6 +178,15 @@ class TestControllerScratch(unittest.TestCase):
         finally:
             ctl.stop()
 
+    def test_set_bow_number_asr_source(self):
+        race_id = self.storage.create_race("R", 0.0, 0.0, "direct", 0.0, 0.0,
+                                           "screen")
+        cap_id = self.storage.insert_capture(race_id, 1, 1.0, 1.0, 1.0, 0.0)
+        self.controller.set_bow_number(cap_id, "5", source="asr")
+        self.assertEqual(self.storage.capture(cap_id)["bow_source"], "asr")
+        with self.assertRaises(ValueError):
+            self.controller.set_bow_number(cap_id, "6", source="guess")
+
     def test_set_bow_number_default_source_manual(self):
         rid = self.start()
         self.controller.record_crossing(1000.0 + 1)

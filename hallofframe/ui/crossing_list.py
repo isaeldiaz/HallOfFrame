@@ -173,6 +173,7 @@ class _Row(QWidget):
         self.deleted = bool(data.get("deleted"))
         self._data = data
         self._selected = False
+        self._suggested = data.get("bow_suggested")
         self._base_border = "transparent"
         self.lay = QHBoxLayout(self)
         self.lay.setContentsMargins(28, 12, 28, 12)
@@ -251,7 +252,16 @@ class _Row(QWidget):
             self.bow_edit.editingFinished.connect(
                 lambda: self.bow_edited.emit(self.sequence,
                                              self.bow_edit.text()))
-            self.lay.addWidget(self.bow_edit)
+            self.bow_edit.editingFinished.connect(self._restyle_bow)
+            # Under the field, not beside it: the panel has no width to spare.
+            self.sugg_lbl = QLabel("")
+            self.sugg_lbl.setAlignment(Qt.AlignCenter)
+            self.sugg_lbl.setFixedWidth(84)
+            bow_col = QVBoxLayout()
+            bow_col.setSpacing(2)
+            bow_col.addWidget(self.bow_edit)
+            bow_col.addWidget(self.sugg_lbl)
+            self.lay.addLayout(bow_col)
             self.set_highlight(False)
         else:
             self.apply_deleted_style()
@@ -309,11 +319,34 @@ class _Row(QWidget):
         if self.editable:
             if not self.bow_edit.hasFocus():
                 self.bow_edit.setText(text or "")
+            self._restyle_bow()
         elif hasattr(self, "bow_lbl"):
             self.bow_lbl.setText(text or "")
 
+    def set_suggestion(self, suggested: str | None) -> None:
+        """Show the bow number heard on the recording (§13.3.4), or hide it."""
+        self._suggested = suggested
+        self._restyle_bow()
+
+    def _disagrees(self) -> bool:
+        return (self._suggested is not None
+                and self.bow_edit.text().strip() != self._suggested)
+
+    def _restyle_bow(self) -> None:
+        """Amber while the suggestion and the bow field differ."""
+        self.bow_edit.setStyleSheet(self._bow_style())
+        self.sugg_lbl.setVisible(self._suggested is not None)
+        self.sugg_lbl.setText(f"heard {self._suggested}")
+        colour = styles.AMBER_TEXT if self._disagrees() else styles.TEXT_DIM
+        self.sugg_lbl.setStyleSheet(
+            f"border:none; font-family:'{styles.FONT_MONO}'; font-size:13px;"
+            f" color:{colour};")
+        # setStyleSheet may reset the field's font, and with it the strike-through.
+        self.apply_deleted_style()
+
     def _bow_style(self) -> str:
-        border = styles.BLUE if self._selected else styles.PANEL_BORDER
+        border = (styles.AMBER if self._disagrees()
+                  else styles.BLUE if self._selected else styles.PANEL_BORDER)
         return (f"QLineEdit{{background:#0b0f12; border:1px solid {border};"
                 f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
                 f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
@@ -324,11 +357,12 @@ class _Row(QWidget):
         border = styles.BLUE if on else self._base_border
         self.setStyleSheet(f"QWidget{{border-left:3px solid {border};"
                            f" background:{styles.PANEL if on else 'transparent'};}}")
-        if self.editable:
-            self.bow_edit.setStyleSheet(self._bow_style())
         # setStyleSheet may reset the fields' fonts, so the deleted
         # strike-through is re-applied after the highlight style.
-        self.apply_deleted_style()
+        if self.editable:
+            self._restyle_bow()
+        else:
+            self.apply_deleted_style()
         self.update()
 
 
@@ -487,6 +521,12 @@ class CrossingList(QWidget):
         """Update the bow number of every known row in *bows*."""
         for sequence, text in bows.items():
             self.refresh_bow(sequence, text)
+
+    def set_suggestion(self, sequence: int, suggested: str | None) -> None:
+        """Update one row's speech-to-text suggestion (editable lists only)."""
+        row = self._rows.get(sequence)
+        if row is not None and row.editable:
+            row.set_suggestion(suggested)
 
     def focus_bow(self, sequence: int) -> None:
         edit = self._edits.get(sequence)

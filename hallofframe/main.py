@@ -430,7 +430,7 @@ def main(argv=None) -> int:
     app.aboutToQuit.connect(lambda: shutdown(
         controller=core["controller"], listeners=[listeners] + extra_listeners,
         reader=core["reader"], transport=transport, logger=logger,
-        monitor_stop=_monitor_stop))
+        monitor_stop=_monitor_stop, extra=(win.shutdown,)))
     return app.exec()
 
 
