@@ -301,6 +301,33 @@ class TestConditionalRequests(unittest.TestCase):
             "attachment; filename=\"9-1-a_b__X-Evil_ 1.xls\"; "
             "filename*=UTF-8''9-1-a_b__X-Evil_%201.xls")
 
+    def _etags_from(self, **kwargs):
+        """ETags of the index, race and Excel routes from a second server."""
+        server = WebServer(("127.0.0.1", 0), self.storage, self.data_root,
+                           **kwargs)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base, self.base = self.base, (
+            f"http://127.0.0.1:{server.server_address[1]}")
+        try:
+            return [self._get(p)[1]["ETag"] for p in
+                    ("/", f"/race/{self.race_id}", f"/excel/{self.race_id}")]
+        finally:
+            self.base = base
+            server.shutdown()
+            server.server_close()
+
+    def test_build_change_moves_etags(self):
+        before = self._etags_from()
+        self.assertEqual(before, self._etags_from())
+        with mock.patch("hallofframe.web._BUILD_STAMP", "abc1234 · 2030-01-01"):
+            after = self._etags_from()
+        for a, b in zip(before, after):
+            self.assertNotEqual(a, b)
+
+    def test_copy_heading_change_moves_excel_etag(self):
+        self.assertNotEqual(self._etags_from(copy_heading=True)[2],
+                            self._etags_from(copy_heading=False)[2])
+
 
 class TestImageResolution(unittest.TestCase):
     def setUp(self):

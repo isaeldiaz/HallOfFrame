@@ -22,7 +22,8 @@ Routes:
                          (the race page loads these on request, spec §13.3)
 
 Conditional requests (step 6.4): HTML is ``Cache-Control: no-cache`` and carries
-an ``ETag``/``Last-Modified`` derived from the relevant ``updated_at``; a
+an ``ETag`` (the relevant ``updated_at`` plus the app build and ``copy_heading``)
+and a ``Last-Modified`` derived from ``updated_at``; a
 matching ``If-None-Match``/``If-Modified-Since`` gets ``304 Not Modified`` with
 no body. ``/img/`` files never change once written, so they are served
 ``immutable`` with a year-long max-age.
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -52,7 +54,7 @@ from PIL import Image
 from .config import load_config
 from .render import local_hms, row_value
 from .render.clipboard import clipboard_data
-from .render.html import (_PHOTO_CSS, _PHOTO_JS, _about_footer, _esc,
+from .render.html import (_APP_VERSION, _BUILD_STAMP, _PHOTO_CSS, _PHOTO_JS, _about_footer, _esc,
                           _race_html, _updated_hms, _viewer_html, page)
 from .storage import Storage
 
@@ -336,6 +338,11 @@ class WebServer(ThreadingHTTPServer):
         self.storage = storage
         self.data_root = data_root
         self.copy_heading = copy_heading
+        # Same data, different build or [web] copy_heading: a different page.
+        # Hashed because the stamp is not ASCII.
+        self.etag_tag = hashlib.sha256(
+            f"{_APP_VERSION}|{_BUILD_STAMP}|{self.copy_heading}".encode()
+        ).hexdigest()[:8]
         if thumbs is None:
             thumbs = ThumbCache(Path(data_root) / "web-cache", 480, 75)
         self.thumbs = thumbs
@@ -368,12 +375,13 @@ class WebHandler(BaseHTTPRequestHandler):
                etag_suffix: str = "") -> tuple[dict[str, str], bool]:
         """Build ETag/Last-Modified/Cache-Control and decide on a 304.
 
-        ``updated_iso`` is the relevant ``updated_at`` (DB-wide or per race);
+        ``updated_iso`` is the relevant ``updated_at`` (DB-wide or per race),
+        combined with the server's build/config tag;
         ``mtime`` is used for image files (which never change once written).
         ``etag_suffix`` lets the thumbnail route fold ``thumb_width`` and
         ``thumb_quality`` into the ETag so a config change invalidates clients."""
         if updated_iso is not None:
-            etag = f'"{updated_iso}"'
+            etag = f'"{updated_iso}-{self.server.etag_tag}"'
             last_modified = _http_date(updated_iso)
         elif mtime is not None:
             etag = f'"{int(mtime)}{etag_suffix}"'
