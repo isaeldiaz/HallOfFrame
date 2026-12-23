@@ -36,10 +36,10 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
 
 from . import styles
 from .audio_view import AudioView
+from .clip_player import ClipPlayer
 from .crossing_list import CrossingList
 from .images import load_view
-from ..audio import (RATE, clip_bounds, play_clip, player_error, process_clip,
-                     read_clip, wav_duration_s)
+from ..audio import RATE, clip_bounds, process_clip, read_clip, wav_duration_s
 from ..render import format_elapsed, local_hms, parse_elapsed
 
 # Width of the crossing list. Wide enough for a row (thumbnail, mono elapsed,
@@ -242,7 +242,8 @@ class ReviewScreen(QWidget):
         self._stack_race_id: int | None = None
         self._audio_path = None
         self._audio_offset = None
-        self._player = None
+        self._player = ClipPlayer(200, parent=self)
+        self._player.error.connect(self.notify)
         # The processed clip used for playback, so playback can start at a point
         # inside it without re-reading the WAV. Dropped when the selection
         # changes (a clip of another crossing must never be replayed).
@@ -282,9 +283,6 @@ class ReviewScreen(QWidget):
         self.play_btn.setFocusPolicy(Qt.NoFocus)
         self.play_btn.clicked.connect(self.play_selected)
         header.addWidget(self.play_btn)
-        self._play_timer = QTimer(self)
-        self._play_timer.setInterval(200)
-        self._play_timer.timeout.connect(self._poll_player)
         header.addStretch(1)
         step_hint = QLabel("Shift+←/→ to step frames · ±500 ms · Esc leaves a field")
         step_hint.setStyleSheet(f"color:{styles.TEXT_FAINT}; font-size:15px;")
@@ -340,6 +338,7 @@ class ReviewScreen(QWidget):
         lv.addWidget(self.scrubber)
         self.audio_view = AudioView()
         self.audio_view.seek_requested.connect(self._seek_audio)
+        self._player.stopped.connect(self.audio_view.stop_playhead)
         lv.addWidget(self.audio_view)
         # The photo column yields first on a narrow screen: the crossing list is
         # what the operator is aiming at, and nothing in this column may set a
@@ -1035,14 +1034,11 @@ class ReviewScreen(QWidget):
         self.stop_playback()
         if not pcm:
             return
-        self._player = play_clip(pcm, device=str(self._voice["output"]))
-        if self._player is None:
-            self.notify.emit("aplay not available — install alsa-utils")
+        if not self._player.play(pcm, str(self._voice["output"])):
             return
         if self._span_start is not None:
             span_s = (clip["start_wav"] - self._span_start) + offset_s
             self.audio_view.set_play_start(max(0.0, span_s))
-        self._play_timer.start()
 
     def _seek_audio(self, span_s: float) -> None:
         """Waveform clicked: replay the recording from that point in the span."""
@@ -1062,42 +1058,9 @@ class ReviewScreen(QWidget):
             return
         self._play_from(0.0)
 
-    def _poll_player(self) -> None:
-        """Surface a player that exited with an error (wrong device, card busy)."""
-        proc = self._player
-        if proc is None:
-            self._play_timer.stop()
-            return
-        if proc.poll() is None:
-            return
-        self._play_timer.stop()
-        self._player = None
-        self.audio_view.stop_playhead()
-        error = player_error(proc)
-        self._close_pipes(proc)
-        if error:
-            self.notify.emit(error)
-
-    @staticmethod
-    def _close_pipes(proc) -> None:
-        for pipe in (proc.stdin, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except (OSError, ValueError):
-                    pass
-
     def stop_playback(self) -> None:
-        """Stop any clip still playing and the playhead (review left, key pressed)."""
-        self._play_timer.stop()
-        self.audio_view.stop_playhead()
-        proc = self._player
-        self._player = None
-        if proc is None:
-            return
-        if proc.poll() is None:
-            proc.kill()
-        self._close_pipes(proc)
+        """Stop any clip still playing (review left, key pressed)."""
+        self._player.stop()
 
     def _select_step(self, delta: int) -> None:
         """Move the selection from a bow field (↑/↓), landing in the new bow."""

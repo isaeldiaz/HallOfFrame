@@ -82,7 +82,7 @@ class TestReviewAudio(unittest.TestCase):
     def test_p_plays_clip_around_press(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         play.assert_called_once()
         pcm = play.call_args[0][0]
@@ -96,7 +96,7 @@ class TestReviewAudio(unittest.TestCase):
         screen = self.review()
         notes = []
         screen.notify.connect(notes.append)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         play.assert_not_called()
         assert notes
@@ -123,7 +123,7 @@ class TestReviewAudio(unittest.TestCase):
         first, second = mock.Mock(), mock.Mock()
         first.poll.return_value = None
         second.poll.return_value = None
-        with mock.patch("hallofframe.ui.review_screen.play_clip",
+        with mock.patch("hallofframe.ui.clip_player.play_clip",
                         side_effect=[first, second]) as play:
             self.key(Qt.Key_P)
             self.key(Qt.Key_P)
@@ -138,7 +138,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(4)
         notes = []
         screen.notify.connect(notes.append)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         play.assert_not_called()
         assert notes == ["No audio for crossings recorded after a restart"]
@@ -149,7 +149,7 @@ class TestReviewAudio(unittest.TestCase):
         screen.list.focus_bow(2)
         self.app.processEvents()
         assert isinstance(self.app.focusWidget(), QLineEdit)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         play.assert_called_once()
         assert self.app.focusWidget().text() == ""
@@ -157,7 +157,7 @@ class TestReviewAudio(unittest.TestCase):
     def test_play_uses_output_device(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         assert play.call_args.kwargs["device"] == "default"
 
@@ -171,13 +171,13 @@ class TestReviewAudio(unittest.TestCase):
         failed.returncode = 1
         failed.stdin = None
         failed.stderr = io.BytesIO(b"aplay: main:830: audio open error: No such file\n")
-        with mock.patch("hallofframe.ui.review_screen.play_clip", return_value=failed):
+        with mock.patch("hallofframe.ui.clip_player.play_clip", return_value=failed):
             self.key(Qt.Key_P)
-        assert screen._play_timer.isActive()
-        screen._poll_player()
+        assert screen._player._timer.isActive()
+        screen._player._poll()
         assert notes == ["aplay failed: aplay: main:830: audio open error: No such file"]
-        assert not screen._play_timer.isActive()
-        assert screen._player is None
+        assert not screen._player._timer.isActive()
+        assert screen._player._proc is None
 
     def test_play_cap_in_keybar(self):
         self.review()
@@ -189,7 +189,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(2)
         notes = []
         screen.notify.connect(notes.append)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         play.assert_not_called()
         assert notes == ["Crossing is outside the recording"]
@@ -199,7 +199,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(2)
         with mock.patch("hallofframe.ui.review_screen.process_clip",
                         side_effect=lambda pcm, **kw: pcm) as proc, \
-                mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+                mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         proc.assert_called_once()
         kw = proc.call_args.kwargs
@@ -211,7 +211,7 @@ class TestReviewAudio(unittest.TestCase):
     def test_p_mutes_the_press(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         pcm = play.call_args[0][0]
         assert rms(pcm[30400:33600]) == 0
@@ -221,14 +221,14 @@ class TestReviewAudio(unittest.TestCase):
     def test_seek_replays_from_clicked_point(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.key(Qt.Key_P)
         clip = screen._clip
         assert clip is not None
         assert len(play.call_args[0][0]) == 2 * RATE * 2
         # Clicking the red press mark (span 1.5, press 1.0 s into the clip)
         # replays from the press, not from the start of the clip.
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             screen._seek_audio(1.5)
         play.assert_called_once()
         pcm = play.call_args[0][0]
@@ -240,11 +240,11 @@ class TestReviewAudio(unittest.TestCase):
     def test_waveform_click_triggers_seek(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip"):
+        with mock.patch("hallofframe.ui.clip_player.play_clip"):
             self.key(Qt.Key_P)
         view = screen.audio_view
         view.resize(401, 72)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             ev = QMouseEvent(QEvent.MouseButtonPress, QPointF(200, 36),
                              QPointF(200, 36), Qt.LeftButton, Qt.LeftButton,
                              Qt.NoModifier)
@@ -258,7 +258,7 @@ class TestReviewAudio(unittest.TestCase):
         screen = self.review()
         screen._select(2)
         assert screen._clip is None
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             screen._seek_audio(0.5)
         play.assert_called_once()
         assert len(play.call_args[0][0]) == 2 * RATE * 2
@@ -266,9 +266,9 @@ class TestReviewAudio(unittest.TestCase):
     def test_seek_outside_cached_clip_builds_free_clip(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip"):
+        with mock.patch("hallofframe.ui.clip_player.play_clip"):
             self.key(Qt.Key_P)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             screen._seek_audio(3.0)   # WAV 3.0, after the seq-2 clip (0.5–2.5)
         play.assert_called_once()
         assert len(play.call_args[0][0]) == 2 * RATE * 2
@@ -276,7 +276,7 @@ class TestReviewAudio(unittest.TestCase):
     def test_selection_resets_cached_clip(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip"):
+        with mock.patch("hallofframe.ui.clip_player.play_clip"):
             self.key(Qt.Key_P)
         assert screen._clip is not None
         screen._select(1)
@@ -285,9 +285,9 @@ class TestReviewAudio(unittest.TestCase):
     def test_play_from_end_does_not_spawn_player(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip"):
+        with mock.patch("hallofframe.ui.clip_player.play_clip"):
             self.key(Qt.Key_P)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             screen._play_from(screen._clip["dur_s"])
         play.assert_not_called()
 
@@ -296,7 +296,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(2)
         player = mock.Mock()
         player.poll.return_value = None
-        with mock.patch("hallofframe.ui.review_screen.play_clip",
+        with mock.patch("hallofframe.ui.clip_player.play_clip",
                         return_value=player):
             self.key(Qt.Key_P)
         screen._select(1)
@@ -307,7 +307,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(2)
         player = mock.Mock()
         player.poll.return_value = None
-        with mock.patch("hallofframe.ui.review_screen.play_clip",
+        with mock.patch("hallofframe.ui.clip_player.play_clip",
                         return_value=player):
             self.key(Qt.Key_P)
         assert screen.audio_view._timer.isActive()
@@ -323,7 +323,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(2)
         player = mock.Mock()
         player.poll.return_value = None
-        with mock.patch("hallofframe.ui.review_screen.play_clip",
+        with mock.patch("hallofframe.ui.clip_player.play_clip",
                         return_value=player):
             self.key(Qt.Key_P)
         self.key(Qt.Key_Down)
@@ -337,7 +337,7 @@ class TestReviewAudio(unittest.TestCase):
         self.app.processEvents()
         player = mock.Mock()
         player.poll.return_value = None
-        with mock.patch("hallofframe.ui.review_screen.play_clip",
+        with mock.patch("hallofframe.ui.clip_player.play_clip",
                         return_value=player):
             self.key(Qt.Key_P)
         self.app.sendEvent(self.app.focusWidget(),
@@ -367,7 +367,7 @@ class TestReviewAudio(unittest.TestCase):
         screen._select(2)
         player = mock.Mock()
         player.poll.return_value = None
-        with mock.patch("hallofframe.ui.review_screen.play_clip",
+        with mock.patch("hallofframe.ui.clip_player.play_clip",
                         return_value=player):
             self.key(Qt.Key_P)
         self.win._close_review()
@@ -390,7 +390,7 @@ class TestReviewAudioDisabled(unittest.TestCase):
         screen._select(2)
         notes = []
         screen.notify.connect(notes.append)
-        with mock.patch("hallofframe.ui.review_screen.play_clip") as play:
+        with mock.patch("hallofframe.ui.clip_player.play_clip") as play:
             self.app.sendEvent(self.app.focusWidget() or self.win,
                                QKeyEvent(QEvent.KeyPress, Qt.Key_P, Qt.NoModifier))
             self.app.processEvents()
@@ -449,7 +449,7 @@ class TestReviewAudioView(unittest.TestCase):
         env = list(screen.audio_view._env)
         notes = []
         screen.notify.connect(notes.append)
-        with mock.patch("hallofframe.ui.review_screen.play_clip", return_value=None):
+        with mock.patch("hallofframe.ui.clip_player.play_clip", return_value=None):
             self.key(Qt.Key_P)
         assert notes
         # The waveform was populated at load and P's failure left it untouched.
@@ -479,7 +479,7 @@ class TestReviewAudioView(unittest.TestCase):
     def test_play_positions_playhead_in_span(self):
         screen = self.review()
         screen._select(2)
-        with mock.patch("hallofframe.ui.review_screen.play_clip"):
+        with mock.patch("hallofframe.ui.clip_player.play_clip"):
             self.key(Qt.Key_P)
         clip = screen._clip
         assert screen.audio_view._play_offset == pytest.approx(
