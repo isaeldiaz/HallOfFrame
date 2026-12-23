@@ -888,12 +888,12 @@ class ReviewScreen(QWidget):
         super().keyPressEvent(event)
 
     def _move_selection(self, delta: int) -> None:
-        if not self._captures:
+        """Step the selection through the list as displayed, wrapping around."""
+        order = self.list.sequences()
+        if not order:
             return
-        idx = next((i for i, c in enumerate(self._captures)
-                    if c["sequence"] == self._selected_seq), 0)
-        idx = (idx + delta) % len(self._captures)
-        self._select(self._captures[idx]["sequence"])
+        idx = order.index(self._selected_seq) if self._selected_seq in order else 0
+        self._select(order[(idx + delta) % len(order)])
 
     def _advance(self, sequence: int) -> None:
         """Save the selected frame, then move focus to the next crossing's bow."""
@@ -1103,13 +1103,9 @@ class ReviewScreen(QWidget):
 
     def _select_step(self, delta: int) -> None:
         """Move the selection from a bow field (↑/↓), landing in the new bow."""
-        if not self._captures:
-            return
-        idx = next((i for i, c in enumerate(self._captures)
-                    if c["sequence"] == self._selected_seq), 0)
-        seq = self._captures[(idx + delta) % len(self._captures)]["sequence"]
-        self._select(seq)
-        self.list.focus_bow(seq)
+        self._move_selection(delta)
+        if self._selected_seq is not None:
+            self.list.focus_bow(self._selected_seq)
 
     def _leave_field(self) -> None:
         """Esc inside a bow/time field: return the keyboard to the screen.

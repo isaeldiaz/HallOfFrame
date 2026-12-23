@@ -484,6 +484,10 @@ class CrossingList(QWidget):
         """
         return self._positions.get(sequence)
 
+    def sequences(self) -> list[int]:
+        """Every row's ``sequence``, top to bottom as displayed."""
+        return list(self._positions)
+
     def refresh_time(self, sequence: int, elapsed_s: float,
                      source: str | None = None) -> None:
         """Reset a row's time field to the stored value (after commit/revert).

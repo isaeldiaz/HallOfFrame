@@ -290,6 +290,28 @@ class TestReviewScreen(unittest.TestCase):
         self.key(Qt.Key_Down)
         self.assertEqual(screen._selected_seq, 3)
 
+    def test_navigation_follows_the_displayed_order(self):
+        # Crossing 1 moves between 2 and 3, so the list reads 2, 1, 3. A deleted
+        # row is still stepped onto, and both ends wrap around.
+        screen = self.review()
+        screen._time_edited(1, "2.500")
+        screen._delete(1)
+        self.assertEqual(screen.list.sequences(), [2, 1, 3])
+        screen._select(2)
+        screen.setFocus()
+        self.app.processEvents()
+        for key, expected in ((Qt.Key_Down, 1), (Qt.Key_Down, 3),
+                              (Qt.Key_Down, 2), (Qt.Key_Up, 3)):
+            self.key(key)
+            self.assertEqual(screen._selected_seq, expected)
+        self.key(Qt.Key_Tab)                       # into the bow field of 3
+        for key, expected in ((Qt.Key_Up, 1), (Qt.Key_Down, 3),
+                              (Qt.Key_Return, 2), (Qt.Key_Tab, 1)):
+            self.key(key)
+            self.assertEqual(screen._selected_seq, expected)
+            self.assertIs(self.app.focusWidget(),
+                          screen.list._rows[expected].bow_edit)
+
     def test_save_shows_confirmation(self):
         screen = self.review()
         screen.setFocus()
