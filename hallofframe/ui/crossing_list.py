@@ -16,9 +16,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QPixmap
-from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect,
-                               QHBoxLayout, QLabel, QLineEdit, QScrollArea,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout,
+                               QLabel, QLineEdit, QScrollArea, QVBoxLayout,
+                               QWidget)
 
 from ..render import flag_word as flag_text, format_elapsed
 from . import styles
@@ -172,6 +172,7 @@ class _Row(QWidget):
         self.editable = editable
         self.deleted = bool(data.get("deleted"))
         self._data = data
+        self._selected = False
         self._base_border = "transparent"
         self.lay = QHBoxLayout(self)
         self.lay.setContentsMargins(28, 12, 28, 12)
@@ -250,15 +251,10 @@ class _Row(QWidget):
             self.bow_edit.editingFinished.connect(
                 lambda: self.bow_edited.emit(self.sequence,
                                              self.bow_edit.text()))
-            self.bow_edit.setStyleSheet(
-                f"QLineEdit{{background:#0b0f12;"
-                f" border:1px solid {styles.PANEL_BORDER};"
-                f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
-                f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
-                " text-align:center; padding:4px;}")
             self.lay.addWidget(self.bow_edit)
-
-        self.apply_deleted_style()
+            self.set_highlight(False)
+        else:
+            self.apply_deleted_style()
 
     # --- soft-delete presentation ----------------------------------------
     def _strike_widgets(self) -> list:
@@ -316,10 +312,23 @@ class _Row(QWidget):
         elif hasattr(self, "bow_lbl"):
             self.bow_lbl.setText(text or "")
 
+    def _bow_style(self) -> str:
+        border = styles.BLUE if self._selected else styles.PANEL_BORDER
+        return (f"QLineEdit{{background:#0b0f12; border:1px solid {border};"
+                f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
+                f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
+                " text-align:center; padding:4px;}")
+
     def set_highlight(self, on: bool) -> None:
+        self._selected = on
         border = styles.BLUE if on else self._base_border
         self.setStyleSheet(f"QWidget{{border-left:3px solid {border};"
                            f" background:{styles.PANEL if on else 'transparent'};}}")
+        if self.editable:
+            self.bow_edit.setStyleSheet(self._bow_style())
+        # setStyleSheet may reset the fields' fonts, so the deleted
+        # strike-through is re-applied after the highlight style.
+        self.apply_deleted_style()
         self.update()
 
 
@@ -386,9 +395,21 @@ class CrossingList(QWidget):
         lay.addWidget(scroll, 1)
 
     # --- public API -------------------------------------------------------
+    def set_rows(self, rows: list[dict]) -> None:
+        """Replace every row, laying the list out once."""
+        self._rows.clear()
+        self._edits.clear()
+        for data in rows:
+            self._make_row(data)
+        self._rebuild()
+
     def add(self, data: dict) -> None:
+        self._make_row(data)
+        self._rebuild()
+
+    def _make_row(self, data: dict) -> None:
         if self._editable:
-            row = _Row(data, EDIT_THUMB_W, EDIT_THUMB_H, True)
+            row = _Row(data, EDIT_THUMB_W, EDIT_THUMB_H, True, parent=self._host)
             row.bow_edited.connect(self.bow_edited)
             row.time_edited.connect(self.time_edited)
             row.bow_edit.advance.connect(self.advance_requested)
@@ -403,11 +424,11 @@ class CrossingList(QWidget):
             row.time_edit.play.connect(self.play_requested)
             self._edits[data["sequence"]] = row.bow_edit
         else:
-            row = _Row(data, THUMB_W, THUMB_H, False, show_bow=self._show_bow)
+            row = _Row(data, THUMB_W, THUMB_H, False, show_bow=self._show_bow,
+                       parent=self._host)
         self._rows[data["sequence"]] = row
-        self._rebuild()
 
-    def update_thumb(self, sequence: int, path: str) -> None:
+    def update_thumb(self, sequence: int, path: str | None) -> None:
         """Populate a row's thumbnail once the deferred image is selected."""
         row = self._rows.get(sequence)
         if row is not None:
@@ -430,14 +451,12 @@ class CrossingList(QWidget):
         return len(self._rows)
 
     def set_selected(self, sequence: int | None) -> None:
+        changed = {self._selected, sequence}
         self._selected = sequence
-        for seq, row in self._rows.items():
-            row.set_highlight(seq == sequence)
-            if seq in self._edits:
-                self._edits[seq].setStyleSheet(self._input_style(seq == sequence))
-            # setStyleSheet may reset the bow field's font, so the deleted
-            # strike-through is re-applied after the highlight style.
-            row.apply_deleted_style()
+        for seq in changed:  # styling a row is slow; the others are unchanged
+            row = self._rows.get(seq)
+            if row is not None:
+                row.set_highlight(seq == sequence)
 
     def set_deleted(self, sequence: int, deleted: bool) -> None:
         """Mark a row deleted/restored in place (plan step 7.2)."""
@@ -451,6 +470,12 @@ class CrossingList(QWidget):
         row = self._rows.get(sequence)
         if row is not None:
             row.set_flag(image_flag, suspect)
+
+    def refresh_source(self, sequence: int, source: str | None) -> None:
+        """Update a row's ·p/·m marker when its time did not change."""
+        row = self._rows.get(sequence)
+        if row is not None:
+            row.set_source(source)
 
     def refresh_bow(self, sequence: int, text: str | None) -> None:
         """Update one row's bow number (live capture flow)."""
@@ -478,41 +503,28 @@ class CrossingList(QWidget):
         """
         return self._positions.get(sequence)
 
+    def sequences(self) -> list[int]:
+        """Every row's ``sequence``, top to bottom as displayed."""
+        return list(self._positions)
+
     def refresh_time(self, sequence: int, elapsed_s: float,
                      source: str | None = None) -> None:
         """Reset a row's time field to the stored value (after commit/revert).
 
         A corrected time can change the crossing's rank, so re-sort so the list
-        stays fastest-first (spec §7.3); focus in the edited field is preserved
-        across the rebuild. *source* (when given) also refreshes the ·p/·m marker
-        and its tooltip."""
+        stays fastest-first (spec §7.3). *source* (when given) also refreshes the
+        ·p/·m marker and its tooltip."""
         row = self._rows.get(sequence)
         if row is None:
             return
-        # _rebuild() reparents every row, which drops the keyboard focus. Keep
-        # whatever widget currently has it (e.g. the next crossing's bow field
-        # after Enter/Tab advanced, or the edited field) so a time edit does not
-        # silently dump the operator's typing into the START field.
-        focus_widget = QApplication.focusWidget()
-        focus_edit = None
-        if focus_widget is None and self._editable:
-            for name in ("time_edit", "bow_edit"):
-                edit = getattr(row, name, None)
-                if edit is not None and edit.hasFocus():
-                    focus_edit = edit
-                    break
         row.elapsed_s = elapsed_s
         if source is not None:
             row.set_source(source)
         if self._editable and hasattr(row, "time_edit"):
             row.time_edit.setText(format_elapsed(elapsed_s))
+            if row.time_edit.hasFocus():
+                row.time_edit.selectAll()  # as on focus: typing replaces it
         self._rebuild()
-        restore = focus_widget if focus_widget is not None else focus_edit
-        if restore is not None:
-            try:
-                restore.setFocus()
-            except RuntimeError:
-                pass  # the widget was destroyed by the rebuild
 
     # --- internals --------------------------------------------------------
     def _rebuild(self) -> None:
@@ -521,9 +533,9 @@ class CrossingList(QWidget):
             w = item.widget()
             if w is None:
                 continue
-            if self._own(w):
-                w.setParent(None)
-            else:
+            # Our own rows stay children of the host: reparenting restyles the
+            # whole row (very slow in a long list) and drops keyboard focus.
+            if self._rows.get(w.sequence) is not w:
                 w.deleteLater()
         # Fastest first; ties (a clone shares its parent's time) fall back to the
         # database sequence so the order — and therefore the position number — is
@@ -536,14 +548,3 @@ class CrossingList(QWidget):
             row.seq_lbl.setText(f"{pos:03d}")
             self._v.addWidget(row)
         self._v.addStretch(1)
-
-    def _own(self, w: QWidget) -> bool:
-        """True if the widget is one of our persistent rows."""
-        return any(w is row for row in self._rows.values())
-
-    def _input_style(self, selected: bool) -> str:
-        border = styles.BLUE if selected else styles.PANEL_BORDER
-        return (f"QLineEdit{{background:#0b0f12; border:1px solid {border};"
-                f" border-radius:2px; color:{styles.TEXT_PRIMARY};"
-                f" font-family:'{styles.FONT_MONO}'; font-size:24px;"
-                " text-align:center; padding:4px;}")

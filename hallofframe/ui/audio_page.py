@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout,
 
 from .. import audio
 from .audio_view import AudioView
+from .clip_player import ClipPlayer
 
 _LOOP_BLOCKS = 30   # 30 x 100 ms = 3 s of loopback
 _LOOP_TIMEOUT_MS = 4500   # watchdog: a dead/silent input must not strand the button
@@ -42,11 +43,11 @@ class AudioPage(QWidget):
         self._set_mixer = set_mixer
         self._meter_factory = meter_factory if meter_factory is not None else audio.LevelMeter
         self._source_factory = source_factory
-        self._play_fn = play
         self._extra_inputs = list(extra_inputs)
         self.voice = config.section("voice")
         self.meter = None
-        self.player = None
+        self.player = ClipPlayer(100, play=play, parent=self)
+        self.player.error.connect(self.notify)
         self.sliders: dict[str, QSlider] = {}
         self._mixer_timers: dict[str, QTimer] = {}
         self._collecting = False
@@ -143,9 +144,6 @@ class AudioPage(QWidget):
         self.accept_btn.clicked.connect(self._accept)
         lay.addWidget(self.accept_btn)
 
-        self._play_timer = QTimer(self)
-        self._play_timer.setInterval(100)
-        self._play_timer.timeout.connect(self._poll_player)
         self._loop_timer = QTimer(self)
         self._loop_timer.setSingleShot(True)
         self._loop_timer.timeout.connect(self._on_loop_timeout)
@@ -326,45 +324,7 @@ class AudioPage(QWidget):
         self._play(audio.tone_pcm(1000.0, 1.0))
 
     def _play(self, pcm: bytes) -> None:
-        self._stop_player()
-        self.player = self._play_fn(pcm, device=self.output_name)
-        if self.player is None:
-            self.notify.emit("aplay not available — install alsa-utils")
-            return
-        self._play_timer.start()
-
-    def _poll_player(self) -> None:
-        proc = self.player
-        if proc is None:
-            self._play_timer.stop()
-            return
-        if proc.poll() is None:
-            return
-        self._play_timer.stop()
-        self.player = None
-        error = audio.player_error(proc)
-        self._close_pipes(proc)
-        if error:
-            self.notify.emit(error)
-
-    def _stop_player(self) -> None:
-        self._play_timer.stop()
-        proc = self.player
-        self.player = None
-        if proc is None:
-            return
-        if proc.poll() is None:
-            proc.kill()
-        self._close_pipes(proc)
-
-    @staticmethod
-    def _close_pipes(proc) -> None:
-        for pipe in (proc.stdin, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except (OSError, ValueError):
-                    pass
+        self.player.play(pcm, self.output_name)
 
     # --- persist / teardown ----------------------------------------------
     def values(self) -> dict:
@@ -389,7 +349,7 @@ class AudioPage(QWidget):
     def stop(self) -> None:
         """Stop meter + player; idempotent (dialog close)."""
         self._stop_meter()
-        self._stop_player()
+        self.player.stop()
 
     def cancel(self) -> None:
         """Skipping the phase stops the meter/player."""
