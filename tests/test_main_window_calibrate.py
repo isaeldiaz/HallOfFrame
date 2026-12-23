@@ -7,6 +7,9 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QEvent
+
+from hallofframe.session import Phase
 from hallofframe.ui.calibration_dialog import CalibrationDialog
 from hallofframe.ui.state import AppState
 
@@ -75,3 +78,62 @@ def test_dialog_evdev_flag(qapp, win):
     dlg = win.findChild(CalibrationDialog)
     assert dlg is not None
     assert dlg.reaction.evdev is True
+
+
+def test_only_one_dialog(qapp, win):
+    win._calibrate()
+    win._calibrate()
+    qapp.processEvents()
+    assert len(win.findChildren(CalibrationDialog)) == 1
+    assert win.press_hook is not None
+
+
+def test_hidden_dialog_is_not_reshown_over_a_run(qapp, win):
+    win._calibrate()
+    dlg = win.findChild(CalibrationDialog)
+    dlg.hide()   # what a full-screen counter/stimulus run does
+    win._calibrate()
+    assert not dlg.isVisible()
+    assert win.findChildren(CalibrationDialog) == [dlg]
+
+
+def test_reopened_dialog_keeps_its_hook_when_the_old_one_is_destroyed(qapp, win):
+    win._calibrate()
+    win.findChild(CalibrationDialog).reject()
+    assert win.press_hook is None
+    win._calibrate()   # the first one's ``destroyed`` is still pending
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert len(win.findChildren(CalibrationDialog)) == 1
+    assert win.press_hook is not None
+
+
+@pytest.mark.parametrize("route", ["accept", "reject", "close", "hidden_close",
+                                   "delete"])
+def test_arm_refused_until_dialog_closes(qapp, win, route):
+    win._calibrate()
+    qapp.processEvents()
+    win._arm_start()
+    assert win.session.phase is Phase.IDLE
+    assert "calibration window" in win.toast._label.text()
+
+    dlg = win.findChild(CalibrationDialog)
+    if route == "hidden_close":
+        dlg.hide()
+        dlg.close()
+    elif route == "delete":
+        dlg.deleteLater()
+    else:
+        getattr(dlg, route)()
+    qapp.processEvents()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert win.press_hook is None
+    win._arm_start()
+    assert win.session.phase is Phase.ARMED
+
+
+def test_resume_refused_while_dialog_open(qapp, win):
+    win._calibrate()
+    win.controller.resume_race = mock.Mock()
+    win._resume_race(1)
+    win.controller.resume_race.assert_not_called()
+    assert win.session.phase is Phase.IDLE

@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         # Set while the calibration dialog is open: evdev presses go to it
         # instead of start/crossing.
         self.press_hook = None
+        self._cal_dialog: CalibrationDialog | None = None
         self._logger = logger
 
         self.setWindowTitle("HallOfFrame — Finish-Line Timer")
@@ -618,8 +619,18 @@ class MainWindow(QMainWindow):
                     "[trigger] device_path is the laptop keyboard (§13.3).")
         return None
 
+    def _calibration_blocks(self) -> bool:
+        """Toast and return True while the calibration dialog is open: it takes
+        the trigger presses and can cover the whole screen mid-race."""
+        if self._cal_dialog is None:
+            return False
+        self._show_toast("Close the calibration window first.")
+        return True
+
     def _arm_start(self) -> None:
         if self.session.phase is Phase.ARMED:
+            return
+        if self._calibration_blocks():
             return
         if self._advance_race_default and self.session.phase in (Phase.IDLE,
                                                                  Phase.RACE_OVER):
@@ -907,16 +918,29 @@ class MainWindow(QMainWindow):
         if self._last_state in (AppState.ARMED, AppState.RECORDING):
             self._show_toast("Calibration is unavailable during a race — F12 ends it.")
             return
+        if self._cal_dialog is not None:
+            # Hidden means a full-screen counter/stimulus is running on top.
+            if self._cal_dialog.isVisible():
+                self._cal_dialog.raise_()
+                self._cal_dialog.activateWindow()
+            return
         dlg = CalibrationDialog(self.buffer, self.config.data_root, self.config,
                                 self, evdev=self.evdev_active)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dlg.notify.connect(self._show_toast)
+        self._cal_dialog = dlg
         self.press_hook = dlg.on_press
-        dlg.finished.connect(self._clear_press_hook)
-        dlg.destroyed.connect(self._clear_press_hook)
+        # ``finished`` covers every close of the visible dialog, ``destroyed``
+        # one that is closed while hidden for a full-screen run.
+        dlg.finished.connect(lambda *_: self._calibration_closed(dlg))
+        dlg.destroyed.connect(lambda *_: self._calibration_closed(dlg))
         dlg.show()
 
-    def _clear_press_hook(self, *_args) -> None:
+    def _calibration_closed(self, dlg) -> None:
+        # ``destroyed`` arrives late: ignore it once a newer dialog is open.
+        if self._cal_dialog is not dlg:
+            return
+        self._cal_dialog = None
         self.press_hook = None
 
     def _export(self) -> None:
@@ -1061,6 +1085,8 @@ class MainWindow(QMainWindow):
         # screen (or leave the session in an illegal phase).
         if self.controller.running or self.session.phase is not Phase.IDLE:
             self._show_toast("Can't resume — a race is already on screen.")
+            return
+        if self._calibration_blocks():
             return
         blocked = self._scratch_arm_block()
         if blocked is not None:
